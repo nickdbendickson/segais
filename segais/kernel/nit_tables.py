@@ -1,84 +1,85 @@
-"""Minimal preprocessor for Nithila Devi & Kuiry 2024 subgrid local-inertial tables.
+"""Exact Nithila-style subgrid volume and face-area tables.
 
-Builds per-coarse-cell sorted sub-elevations so volume and face area can be
-evaluated exactly (no polynomial fit error). Matches the paper's volume
-construction (Eq. 10) and common-edge face idea; uses exact evaluation for
-auditability. Paper uses 2nd/3rd degree polynomial fits; this is the exact
-form Boann's subli also chose.
+Ground-up. Matches Nithila Devi & Kuiry 2024 volume construction (Eq. 10)
+and common-edge face idea (Eq. 11). Exact evaluation for auditability
+(paper uses polynomial fits; this form is also what Boann's subli chose).
 
-Synthetic-friendly. No friction or weighting yet.
+Volume:
+    ∀ = sum max(η - z_sub, 0) * dx_sub**2
+
+Wetted face area:
+    A = sum max(η_face - z_max_k, 0) * dx_sub
+where z_max_k is the higher of the two neighboring sub-cell beds along the interface.
 """
+from __future__ import annotations
+
 import numpy as np
 
 
-def build_tables(dem_fine, r, dx_fine, n_fine=None):
-    """Build coarse tables from a fine DEM.
+def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
+    """Build tables from a fine DEM.
 
-    dem_fine : (nyf, nxf) bed elevations
-    r        : coarsening factor (integer >= 1)
-    dx_fine  : fine cell size (m)
-    n_fine   : optional (nyf, nxf) Manning n; defaults to 0.03
-
-    Returns a dict with:
-      s      (nyc, nxc, r*r) sorted sub-elevations (low to high)
-      zbed   (nyc, nxc) lowest sub-elevation
-      asub   fine cell area
-      dx     coarse cell size
-      r, ny, nx
-      faces_x, faces_y : common-edge sub-beds (higher of the two sides)
+    Returns a dict with volume tables (s, asub) and face z_max arrays.
     """
     nyf, nxf = dem_fine.shape
-    nyc = nyf // r
-    nxc = nxf // r
-    if nyc * r > nyf or nxc * r > nxf:
-        raise ValueError("DEM size not divisible by r")
-    dem = dem_fine[:nyc * r, :nxc * r].reshape(nyc, r, nxc, r)
-    s = np.sort(dem.reshape(nyc, nxc, r * r), axis=-1)
-    zbed = s[..., 0].copy()
+    if nyf % r or nxf % r:
+        raise ValueError("fine dimensions must be divisible by r")
+    nyc, nxc = nyf // r, nxf // r
     asub = float(dx_fine * dx_fine)
     dx = float(dx_fine * r)
 
-    # Common-edge faces: for x-faces, take max of left and right sub-beds along the interface
-    # Simplified: use the sub-beds of the two cells' edges
+    # sorted sub-elevations per coarse cell (low to high)
+    dem = dem_fine[:nyc * r, :nxc * r].reshape(nyc, r, nxc, r)
+    s = np.sort(dem.reshape(nyc, nxc, r * r), axis=-1)
+    zbed = s[..., 0].copy()
+
+    # Common-edge face beds: higher of the two neighboring sub-edges
     faces_x = np.zeros((nyc, nxc + 1, r))
     faces_y = np.zeros((nyc + 1, nxc, r))
-    # Interior x-faces
-    for j in range(1, nxc):
-        left = dem[:, :, j - 1, :].reshape(nyc, r * r)  # last column of left cell? wait, reshape carefully
-        # Better: extract the right edge of left cell and left edge of right cell
-        # For minimal: use max of the two cell's sorted for now; refine later
-        faces_x[:, j, :] = np.maximum(
-            s[:, j - 1, -r:],   # highest of left (approx edge)
-            s[:, j, :r]         # lowest of right (approx)
-        ).mean(axis=-1, keepdims=True)  # placeholder; exact common edge needs sub-cell pairing
-    # Similar for y; for starter we store the tables and compute faces on the fly later
+
+    # x-faces (vertical interfaces between coarse columns)
+    for j in range(nyc):
+        for i in range(nxc + 1):
+            for srow in range(r):
+                left = dem[j, srow, i - 1, -1] if i > 0 else dem[j, srow, 0, 0]
+                right = dem[j, srow, i, 0] if i < nxc else dem[j, srow, -1, -1]
+                faces_x[j, i, srow] = max(left, right)
+
+    # y-faces (horizontal interfaces between coarse rows)
+    for j in range(nyc + 1):
+        for i in range(nxc):
+            for scol in range(r):
+                bot = dem[j - 1, -1, i, scol] if j > 0 else dem[0, 0, i, scol]
+                top = dem[j, 0, i, scol] if j < nyc else dem[-1, -1, i, scol]
+                faces_y[j, i, scol] = max(bot, top)
 
     return {
         "s": s,
         "zbed": zbed,
         "asub": asub,
         "dx": dx,
+        "dx_fine": dx_fine,
         "r": r,
         "ny": nyc,
         "nx": nxc,
-        "dx_fine": dx_fine,
-        "dem_shape": dem_fine.shape,
+        "faces_x": faces_x,
+        "faces_y": faces_y,
     }
 
 
 def cell_volume(eta, tables):
-    """Wetted volume under free surface eta (paper Eq. 10 style)."""
+    """Wetted volume under free surface eta (paper Eq. 10)."""
     eta = np.asarray(eta, float)
     s = tables["s"]
     return np.maximum(eta[..., None] - s, 0.0).sum(axis=-1) * tables["asub"]
 
 
-def invert_eta(V, tables, n_iter=20):
+def invert_eta(V, tables, n_iter=24):
     """Recover eta from volume by bisection (exact inverse of cell_volume)."""
     V = np.asarray(V, float)
     s = tables["s"]
     zlo = tables["zbed"]
-    zhi = s[..., -1] + 1.0  # above highest
+    zhi = s[..., -1] + 1.0
     lo = zlo.copy()
     hi = np.where(V > 0, zhi, zlo)
     for _ in range(n_iter):
@@ -87,3 +88,11 @@ def invert_eta(V, tables, n_iter=20):
         lo = np.where(Vm < V, mid, lo)
         hi = np.where(Vm >= V, mid, hi)
     return 0.5 * (lo + hi)
+
+
+def face_wetted_area(eta_face, faces, dx_fine):
+    """Wetted face area given free-surface at the face and the face z_max array.
+
+    faces : (r,) array of z_max along the interface
+    """
+    return float(np.sum(np.maximum(eta_face - faces, 0.0)) * dx_fine)
