@@ -17,7 +17,11 @@ DWR_Plugins branch `swe/hyb-compiled`, commit `8a5a2de5` (Boann 8.4.0),
 ## Solver selection
 
 `segais run --solver hyb|nit` (default `hyb`).
-NIT currently runs the NumPy reference only (`r=1` degenerates to plain local-inertial).
+
+- **HYB** — production path. Compiled kernels (CPU OpenMP + Metal), face-depth CFL (1 cm floor), Absaraka-ready. Froude-switched blend (FR_LOW=0.25, FR_HIGH=0.75, fixed θ=0.7).
+- **NIT** — subgrid reference. Exact volume/face tables, optional fine DEM + coarsening factor `r` via TOML (`domain.dem_fine`, `domain.r`). NumPy only. `r=1` degenerates to plain local-inertial.
+
+Example: `segais/examples/nit_fine_dem.toml` (r=2 channel).
 
 ## Remaining optional steps
 
