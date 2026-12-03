@@ -1,4 +1,4 @@
-"""A small worked example: `python -m segais.terrain.example DIR`.
+"""A small worked example: `python -m segais.grid.example DIR`.
 
 Writes a deck whose fine DEM has the usual defects (a road bank inside coarse cells with a
 culvert the survey cannot see, a plug in the channel, survey pits) together with the lines
@@ -70,7 +70,7 @@ def build(folder, culvert: bool = True, inflow: float = 0.15, sim_time: float = 
         terrain = ["[terrain.culverts]", 'lines = "culverts.geojson"', ""] + terrain
     deck = d / "deck.toml"
     deck.write_text("\n".join([
-        "# Worked example for segais.terrain. First:  segais condition deck.toml",
+        "# Worked example for SegaisGrid. First:  segais condition deck.toml",
         "# Then set dem_fine and face_crests below to the files it wrote, and run:",
         "#   segais run deck.toml --solver nit --path",
         "[domain]", 'dem = "coarse.asc"', 'dem_fine = "fine.asc"', f"r = {R}",
@@ -83,4 +83,4 @@ def build(folder, culvert: bool = True, inflow: float = 0.15, sim_time: float = 
 
 
 if __name__ == "__main__":
-    print(build(sys.argv[1] if len(sys.argv) > 1 else "terrain_example"))
+    print(build(sys.argv[1] if len(sys.argv) > 1 else "segaisgrid_example"))

@@ -1,12 +1,12 @@
-"""segais.terrain: conditioning a fine DEM for sub-grid tables."""
+"""SegaisGrid (segais.grid): conditioning a fine DEM for sub-grid tables."""
 import json
 
 import numpy as np
 import pytest
 
-from segais.terrain import Conditioner, FineGrid, condition_from_config
-from segais.terrain import audit, bathy, carve, crest, sinks
-from segais.terrain.grid import densify, line_cells, read_lines
+from segais.grid import Conditioner, FineGrid, condition_from_config
+from segais.grid import audit, bathy, carve, crest, sinks
+from segais.grid.finegrid import densify, line_cells, read_lines
 
 
 def plane(ny=40, nx=60, slope=0.01, z0=20.0):
@@ -381,7 +381,7 @@ def _example_run(folder, culvert, conditioned, path=True):
     Returns the largest depth in the coarse columns downstream of the road."""
     from segais.cli import _run_nit_ref
     from segais.loaders.toml import load_toml
-    from segais.terrain.example import build
+    from segais.grid.example import build
     deck_path = build(folder, culvert=culvert, sim_time=300.0)
     deck = load_toml(deck_path)
     if conditioned:

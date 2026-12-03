@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from . import audit, bathy, carve, crest, sinks
-from .grid import FineGrid, line_cells, read_lines
+from .finegrid import FineGrid, line_cells, read_lines
 
 
 @dataclass

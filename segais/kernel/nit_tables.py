@@ -26,7 +26,7 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float,
     and the fine DEM blocks (dem_blocks) for path tracing.
 
     crest_x and crest_y are optional minimum spill levels for the faces (-inf = none), as
-    written by segais.terrain: one level per face, (nyc, nxc + 1) and (nyc + 1, nxc), or
+    written by SegaisGrid (segais.grid): one level per face, (nyc, nxc + 1) and (nyc + 1, nxc), or
     one per sub-edge with a trailing axis of length r. Each sub-edge is raised to at least
     its crest level. The volume tables do not change.
     """

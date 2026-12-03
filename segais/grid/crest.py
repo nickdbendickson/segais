@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .grid import FineGrid, densify
+from .finegrid import FineGrid, densify
 
 
 def empty_crests(grid: FineGrid):
