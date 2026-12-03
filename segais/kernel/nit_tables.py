@@ -68,14 +68,26 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
 
 
 def cell_volume(eta, tables):
-    """Wetted volume under free surface eta (paper Eq. 10)."""
+    """Wetted volume under free surface eta (paper Eq. 10).
+
+    eta may be a scalar or an array broadcastable against the coarse grid.
+    """
     eta = np.asarray(eta, float)
     s = tables["s"]
     return np.maximum(eta[..., None] - s, 0.0).sum(axis=-1) * tables["asub"]
 
 
+def cell_volume_ij(eta_ij: float, j: int, i: int, tables) -> float:
+    """Volume of a single coarse cell at elevation eta_ij."""
+    s = tables["s"][j, i]
+    return float(np.sum(np.maximum(eta_ij - s, 0.0)) * tables["asub"])
+
+
 def invert_eta(V, tables, n_iter=24):
-    """Recover eta from volume by bisection (exact inverse of cell_volume)."""
+    """Recover eta from volume by bisection (exact inverse of cell_volume).
+
+    V must be broadcastable against the coarse grid.
+    """
     V = np.asarray(V, float)
     s = tables["s"]
     zlo = tables["zbed"]
@@ -87,6 +99,25 @@ def invert_eta(V, tables, n_iter=24):
         Vm = cell_volume(mid, tables)
         lo = np.where(Vm < V, mid, lo)
         hi = np.where(Vm >= V, mid, hi)
+    return 0.5 * (lo + hi)
+
+
+def invert_eta_ij(V_ij: float, j: int, i: int, tables, n_iter=24) -> float:
+    """Invert volume for a single coarse cell."""
+    s = tables["s"][j, i]
+    zlo = float(tables["zbed"][j, i])
+    zhi = float(s[-1] + 1.0)
+    if V_ij <= 0.0:
+        return zlo
+    lo, hi = zlo, zhi
+    asub = tables["asub"]
+    for _ in range(n_iter):
+        mid = 0.5 * (lo + hi)
+        Vm = float(np.sum(np.maximum(mid - s, 0.0)) * asub)
+        if Vm < V_ij:
+            lo = mid
+        else:
+            hi = mid
     return 0.5 * (lo + hi)
 
 
