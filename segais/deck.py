@@ -18,9 +18,9 @@ class Deck:
 
     Both the strict .par loader and the TOML loader produce this object.
     """
-    z: np.ndarray                          # DEM (m), shape (ny, nx)
+    z: np.ndarray                          # DEM (m), shape (ny, nx) — coarse for NIT
     n: np.ndarray                          # Manning's n, same shape
-    dx: float                              # cell size (m)
+    dx: float                              # cell size (m) — coarse for NIT
     xll: float = 0.0
     yll: float = 0.0
     nodata: float = -9999.0
@@ -44,8 +44,15 @@ class Deck:
     # optional start depth
     h0: np.ndarray | None = None
 
+    # NIT subgrid (optional). When set, z/dx are the coarse grid and z_fine is the high-res DEM.
+    z_fine: np.ndarray | None = None
+    r: int = 1
+    dx_fine: float = 0.0
+
     def __post_init__(self):
         if self.valid is None:
             self.valid = np.isfinite(self.z)
         if self.h0 is None:
             self.h0 = np.zeros_like(self.z)
+        if self.z_fine is not None and self.dx_fine <= 0.0:
+            self.dx_fine = self.dx / max(self.r, 1)
