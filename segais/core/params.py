@@ -24,6 +24,8 @@ NODATA = -9999.0
 H_CHECK = 0.1           # faces/cells are checked only where the upstream depth exceeds this (m)
 H_LIM = 0.02            # [C19] Sec. 7.1: largest acceptable front-shock height (m), Eqs. 19-20
 REL_HEAD_MAX = 0.05     # [C19] Sec. 7.2: largest acceptable |dH/h1| (Eq. 60)
+REL_HEAD_PCT = 95.0     # ...judged at this percentile over checked faces (each face's max over time)
+SUPERCRITICAL_PCT_MAX = 5.0  # largest acceptable share of checked faces that went supercritical (%)
 DROP_RATIO = 1.56       # [C19] Sec. 7.2 (Eq. 44, F = F_w): no solution when z1 - z2 > 1.56 h1
 
 # theta modes

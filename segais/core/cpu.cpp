@@ -124,14 +124,22 @@ inline double froude(double q, double hf, double h_vel, double g) {
 
 // [C19] Sec. 7.2 for one face with flow from cell 1 to cell 2. Flags a bed drop
 // z1 - z2 > drop_ratio*h1 and returns |dH/h1| = F1^2/2 (beta^2 - 2 beta)/(1 - beta)^2
-// (Eq. 60), beta = (z2 - z1)/h1, or 0 when h1 <= h_check or beta >= 1.
+// (Eq. 60), beta = (z2 - z1)/h1. Returns -1 when the face is not checked (h1 <= h_check)
+// and 0 when Eq. 60 does not apply: supercritical flow (F1 >= 1), or a rise the flow
+// cannot pass without choking, beta > 1 + F1^2/2 - 1.5 F1^(2/3) (specific energy). The
+// choke test is written as (s/1.5)^3 >= F1^2 with s = 1 + F1^2/2 - beta, so it uses no
+// cube root and the NumPy build gives the same bits. Past the choke point Eq. 60's
+// denominator (1 - beta)^2 goes to 0 and the ratio has no meaning.
 inline double face_check(const Config& c, double h1, double z1, double z2, double u1,
                          uint8_t* drop) {
-    if (!(h1 > c.h_check)) return 0.0;
+    if (!(h1 > c.h_check)) return -1.0;
     if (z1 - z2 > c.drop_ratio * h1) *drop = 1;
     const double beta = (z2 - z1) / h1;
-    if (!(beta < 1.0)) return 0.0;
     const double f2 = u1 * u1 / (c.g * h1);
+    if (!(f2 < 1.0)) return HUGE_VAL;  // supercritical: outside the model, counted apart
+    const double s = 1.0 + f2 / 2.0 - beta;
+    const double s3 = s / 1.5;
+    if (!(s > 0.0) || !(s3 * s3 * s3 >= f2)) return 0.0;
     return std::fabs(f2 / 2.0 * (beta * beta - 2.0 * beta) / ((1.0 - beta) * (1.0 - beta)));
 }
 
@@ -362,14 +370,15 @@ double core_step(const Config* cp, double dt,
 
 // Update max depth / speed / arrival rasters and the section-9 diagnostics at time t;
 // return max(sqrt(g h) + |u|) over wet cells (0 when none is wet). The diagnostics are
-// read-only. Work: Ux, Uy (ny*nx, the cell's speed normal to x / y faces), rowmax, rowrel (ny).
+// read-only. relx / rely keep each face's max Eq. 60 ratio (-1 = never checked).
+// Work: Ux, Uy (ny*nx, the cell's speed normal to x / y faces), rowmax (ny).
 double core_observe(const Config* cp, double t, double arr_depth,
                     const double* z, const uint8_t* valid, const double* h,
                     const double* qx, const double* qy,
                     double* hmax, double* vmaxa, double* inittm, double* maxtm,
-                    double* frmax, double* relhead, uint8_t* dropx, uint8_t* dropy,
+                    double* frmax, double* relx, double* rely, uint8_t* dropx, uint8_t* dropy,
                     double* tfront, uint8_t* deep, uint8_t* recede,
-                    double* Ux, double* Uy, double* rowmax, double* rowrel) {
+                    double* Ux, double* Uy, double* rowmax) {
     const Config& c = *cp;
     const int ny = c.ny, nx = c.nx, nx1 = nx + 1;
     const double g = c.g, hv = c.h_vel, hck = c.h_check;
@@ -410,10 +419,10 @@ double core_observe(const Config* cp, double t, double arr_depth,
         }
         rowmax[j] = rm;
     }
-    // [C19] Sec. 7.2 on interior faces with flow: relative head change (Eq. 60) and bed drops
+    // [C19] Sec. 7.2 on interior faces with flow: per-face max relative head change
+    // (Eq. 60) and bed drops. Each face belongs to one row, so the writes do not race.
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < ny; ++j) {
-        double rr = 0.0;
         for (int k = 1; k < nx; ++k) {
             const int fi = j * nx1 + k;
             const double q = qx[fi];
@@ -421,7 +430,7 @@ double core_observe(const Config* cp, double t, double arr_depth,
             const int L = j * nx + k - 1, R = L + 1;
             const int c1 = q > 0 ? L : R, c2 = q > 0 ? R : L;
             const double r = face_check(c, h[c1], z[c1], z[c2], Ux[c1], &dropx[fi]);
-            if (r > rr) rr = r;
+            if (r > relx[fi]) relx[fi] = r;
         }
         if (j >= 1) {
             for (int i = 0; i < nx; ++i) {
@@ -431,14 +440,10 @@ double core_observe(const Config* cp, double t, double arr_depth,
                 const int L = (j - 1) * nx + i, R = j * nx + i;
                 const int c1 = q > 0 ? L : R, c2 = q > 0 ? R : L;
                 const double r = face_check(c, h[c1], z[c1], z[c2], Uy[c1], &dropy[fi]);
-                if (r > rr) rr = r;
+                if (r > rely[fi]) rely[fi] = r;
             }
         }
-        rowrel[j] = rr;
     }
-    double rel = 0.0;
-    for (int j = 0; j < ny; ++j) if (rowrel[j] > rel) rel = rowrel[j];
-    if (rel > relhead[0]) relhead[0] = rel;
     double m = 0.0;
     for (int j = 0; j < ny; ++j) if (rowmax[j] > m) m = rowmax[j];
     return m;

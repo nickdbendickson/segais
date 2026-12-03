@@ -35,5 +35,8 @@ segais run deck.par --solver acc --theta 1.0
 ```
 
 `--backend auto` (default) uses the compiled CPU build and falls back to NumPy where there is one.
-Compiled libraries are cached in `~/.cache/segais`. `SEGAIS_THREADS=N` caps the cores.
+Compiled libraries are cached in `~/.cache/segais`. `SEGAIS_THREADS=N` sets the thread count
+(`OMP_NUM_THREADS` is honoured too). With neither set, the core solvers use the cores the
+process may run on, at most one thread per 16,384 cells, and idle threads sleep so several
+runs can share a machine (`SEGAIS_OMP_SPIN=1` keeps them spinning).
 There is no GPU backend yet.

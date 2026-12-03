@@ -42,7 +42,8 @@ class Track:
     maxtm: np.ndarray
     arr_depth: float
     frmax: np.ndarray        # section 9: per cell, max face Froude number where h > H_CHECK
-    relhead: np.ndarray      # section 9b: [max |dH/h1| over faces and time] ([C19] Eq. 60)
+    relx: np.ndarray         # section 9b: per x face, max |dH/h1| over time ([C19] Eq. 60); -1 never checked
+    rely: np.ndarray
     dropx: np.ndarray        # section 9b: x faces where z1 - z2 > DROP_RATIO * h1 at some time
     dropy: np.ndarray
     tfront: np.ndarray       # section 9b: first time h > H_DRY (-9999 never)
@@ -53,7 +54,8 @@ class Track:
     def new(cls, shape, arr_depth):
         ny, nx = shape
         return cls(np.zeros(shape), np.zeros(shape), np.full(shape, P.NODATA),
-                   np.full(shape, P.NODATA), float(arr_depth), np.zeros(shape), np.zeros(1),
+                   np.full(shape, P.NODATA), float(arr_depth), np.zeros(shape),
+                   np.full((ny, nx + 1), -1.0), np.full((ny + 1, nx), -1.0),
                    np.zeros((ny, nx + 1), np.uint8), np.zeros((ny + 1, nx), np.uint8),
                    np.full(shape, P.NODATA), np.zeros(shape, np.uint8),
                    np.zeros(shape, np.uint8))
@@ -246,7 +248,12 @@ def lia_check(grid, track):
     u_f = float(np.median(v)) if v.size else None
     u_lim = float(np.sqrt(P.G * P.H_LIM / 2.0))
     front_ok = True if u_f is None else bool(u_f <= u_lim)
-    rel = float(track.relhead[0])
+    r = np.concatenate([track.relx.ravel(), track.rely.ravel()])
+    r = r[r >= 0.0]
+    fin = r[np.isfinite(r)]
+    rel = float(np.percentile(fin, P.REL_HEAD_PCT)) if fin.size else 0.0
+    rel_max = float(fin.max()) if fin.size else 0.0
+    sup_pct = 100.0 * (r.size - fin.size) / r.size if r.size else 0.0
     drops = int(np.count_nonzero(track.dropx)) + int(np.count_nonzero(track.dropy))
     receding = int(np.count_nonzero(track.recede & valid))
     reasons = []
@@ -254,8 +261,12 @@ def lia_check(grid, track):
         reasons.append(f"median wetting-front speed {u_f:.3f} m/s > {u_lim:.3f} m/s "
                        f"(front shock {2.0 * u_f * u_f / P.G:.3f} m > {P.H_LIM} m) [C19 Sec. 7.1]")
     if rel > P.REL_HEAD_MAX:
-        reasons.append(f"spurious relative head change {rel:.3f} > {P.REL_HEAD_MAX} "
-                       f"[C19 Sec. 7.2, Eq. 60]")
+        reasons.append(f"spurious relative head change {rel:.3f} > {P.REL_HEAD_MAX} on "
+                       f"{100 - P.REL_HEAD_PCT:g} % of checked faces [C19 Sec. 7.2, Eq. 60]")
+    if sup_pct > P.SUPERCRITICAL_PCT_MAX:
+        reasons.append(f"flow went supercritical on {sup_pct:.1f} % of checked faces "
+                       f"(limit {P.SUPERCRITICAL_PCT_MAX:g} %); the model has no "
+                       f"supercritical regime [C19 Sec. 7.2]")
     return {
         "front_speed_mps": u_f,
         "front_shock_height_m": None if u_f is None else 2.0 * u_f * u_f / P.G,
@@ -263,6 +274,9 @@ def lia_check(grid, track):
         "front_cells": int(v.size),
         "front_ok": front_ok,
         "rel_head_change": rel,
+        "rel_head_change_max": rel_max,
+        "head_faces": int(r.size),
+        "supercritical_faces_pct": sup_pct,
         "drop_faces": drops,
         "receding_cells": receding,
         "max_face_froude": float(track.frmax[valid].max()) if valid.any() else 0.0,

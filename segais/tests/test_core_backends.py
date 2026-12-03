@@ -12,7 +12,7 @@ from segais.deck import Series
 pytestmark = pytest.mark.skipif(not have_cpu(), reason="no C++ compiler for the core CPU build")
 
 FIELDS = ("h", "qx", "qy")
-TRACK = ("hmax", "vmax", "inittm", "maxtm", "frmax", "relhead", "dropx", "dropy", "tfront",
+TRACK = ("hmax", "vmax", "inittm", "maxtm", "frmax", "relx", "rely", "dropx", "dropy", "tfront",
          "deep", "recede")
 STATS = ("steps", "t_end_s", "min_dt_s", "vol_in_m3", "vol_out_m3", "initial_volume_m3",
          "final_volume_m3", "mass_error_m3", "max_depth_m", "max_velocity_mps", "lia_check")
@@ -87,3 +87,38 @@ def test_thread_count_from_environment(monkeypatch):
     b = simulate(d, "coc", "cpu")
     assert (a.stats["threads"], b.stats["threads"]) == (1, 3)
     _assert_same(a, b)
+
+
+def test_thread_count_priority(monkeypatch):
+    """SEGAIS_THREADS wins, then OMP_NUM_THREADS (first entry), then the allowed cores."""
+    from segais.kernel.cpu_backend import threads_wanted
+    for k in ("SEGAIS_THREADS", "DAMSAFETY_MF_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.delenv(k, raising=False)
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    assert threads_wanted() == max(1, cores)
+    # Small grids get fewer threads, one per 16,384 cells, when nothing is set.
+    assert threads_wanted(cells=1200) == 1
+    assert threads_wanted(cells=40000) == min(max(1, cores), 2)
+    assert threads_wanted(cells=10**9) == max(1, cores)
+    monkeypatch.setenv("OMP_NUM_THREADS", "3,2")
+    assert threads_wanted() == 3
+    assert threads_wanted(cells=1200) == 3        # an explicit setting is never capped
+    monkeypatch.setenv("SEGAIS_THREADS", "2")
+    assert threads_wanted() == 2
+    monkeypatch.setenv("SEGAIS_THREADS", "junk")
+    assert threads_wanted() == 3
+
+
+def test_idle_threads_sleep_unless_asked(monkeypatch):
+    from segais.kernel.cpu_backend import passive_openmp
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising=False)
+    monkeypatch.delenv("SEGAIS_OMP_SPIN", raising=False)
+    passive_openmp()
+    assert os.environ["OMP_WAIT_POLICY"] == "PASSIVE"
+    monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")       # the user's choice is kept
+    passive_openmp()
+    assert os.environ["OMP_WAIT_POLICY"] == "ACTIVE"
+    monkeypatch.delenv("OMP_WAIT_POLICY")
+    monkeypatch.setenv("SEGAIS_OMP_SPIN", "1")
+    passive_openmp()
+    assert "OMP_WAIT_POLICY" not in os.environ

@@ -27,8 +27,9 @@ def _build():
     global _LIB
     if _LIB is not None:
         return _LIB
-    from .cpu_backend import compile_cached
+    from .cpu_backend import compile_cached, passive_openmp
     out = compile_cached("nit", str(SRC), [str(SRC)])
+    passive_openmp()
     lib = ctypes.CDLL(out)
     lib.nit_step_cpu.argtypes = (
         [ctypes.POINTER(ctypes.c_double)] * 7

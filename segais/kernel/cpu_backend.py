@@ -1,5 +1,6 @@
 """Compile and cache Segais's C++ kernels (segais.core, NIT) with the system C++ compiler,
-with OpenMP when it is available. Respects SEGAIS_THREADS (DAMSAFETY_MF_THREADS still works).
+with OpenMP when it is available. Respects SEGAIS_THREADS (DAMSAFETY_MF_THREADS still works)
+and OMP_NUM_THREADS; idle threads sleep (OMP_WAIT_POLICY=PASSIVE) unless SEGAIS_OMP_SPIN=1.
 """
 import hashlib
 import os
@@ -12,15 +13,49 @@ class BackendError(RuntimeError):
     """A compiled backend could not be built or loaded."""
 
 
-def threads_wanted() -> int:
-    """SEGAIS_THREADS=N (or the older DAMSAFETY_MF_THREADS) caps cores; unset uses all."""
-    v = (os.environ.get("SEGAIS_THREADS") or os.environ.get("DAMSAFETY_MF_THREADS") or "").strip()
-    if v:
-        try:
-            return max(1, int(v))
-        except ValueError:
-            pass
-    return max(1, os.cpu_count() or 1)
+# Below this many cells per thread the cost of starting and joining a parallel region each
+# step outweighs the work: a 1,200-cell deck ran 4x slower on 4 threads than on 1, a
+# 10,000-cell deck 1.3x slower, a 56,000-cell deck 1.6x faster.
+CELLS_PER_THREAD = 16384
+
+
+def threads_wanted(cells=None) -> int:
+    """Threads for the compiled kernels.
+
+    SEGAIS_THREADS=N (or the older DAMSAFETY_MF_THREADS) wins, then OMP_NUM_THREADS (its
+    first entry). With none of them set it is the cores this process may run on
+    (sched_getaffinity, so taskset and container CPU limits count; else os.cpu_count()),
+    capped at one thread per CELLS_PER_THREAD grid cells when `cells` is given. Results do
+    not depend on the thread count, so the cap only changes the run time.
+    """
+    for key in ("SEGAIS_THREADS", "DAMSAFETY_MF_THREADS", "OMP_NUM_THREADS"):
+        v = os.environ.get(key, "").split(",")[0].strip()
+        if v:
+            try:
+                return max(1, int(v))
+            except ValueError:
+                pass
+    try:
+        n = max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        n = max(1, os.cpu_count() or 1)
+    if cells is not None:
+        n = min(n, max(1, int(cells) // CELLS_PER_THREAD))
+    return n
+
+
+def passive_openmp() -> None:
+    """Make idle OpenMP threads sleep instead of spin, unless the user chose otherwise.
+
+    Spinning threads are fast when a run has the machine to itself, but when several runs
+    share the cores (parallel lanes) each run's spinning threads steal the cores the others
+    are waiting on: four 4-thread runs on 4 cores took 73 s instead of 0.1 s for one deck.
+    Must run before the first OpenMP library is loaded, because the runtime reads these
+    variables once at start-up. SEGAIS_OMP_SPIN=1 keeps the runtime's default.
+    """
+    if os.environ.get("SEGAIS_OMP_SPIN", "").strip() in ("1", "true", "yes"):
+        return
+    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 
 def _openmp_flags():

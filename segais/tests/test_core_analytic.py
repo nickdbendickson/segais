@@ -82,8 +82,10 @@ def test_ritter_dry_bed_front_is_reported(solver):
 
 @pytest.mark.parametrize("solver", sorted(SOLVERS))
 def test_stoker_wet_bed_verdict_is_reported(solver):
-    """[C19]'s criteria do not flag a wet-bed dam break on a flat bed: there is no wetting
-    front and beta = 0 on every face. Reported, so the behaviour is pinned."""
+    """A wet-bed dam break on a flat bed has no wetting front and beta = 0 on every face, so
+    only the supercritical-face share can flag it. The exact middle state is supercritical
+    (Fr 1.18), but only COC's solution gets there; the other solvers stay subcritical and
+    pass. Reported, so the behaviour is pinned."""
     nx, dx = 400, 2.5
     xc = (np.arange(nx) + 0.5) * dx
     h0 = np.where(xc < 500.0, 1.0, 0.1)[None, :]
@@ -92,7 +94,9 @@ def test_stoker_wet_bed_verdict_is_reported(solver):
     print(f"\nStoker {solver} lia_check: {lia}")
     assert lia["front_cells"] == 0 and lia["front_ok"] is True
     assert lia["rel_head_change"] == 0.0
-    assert lia["verdict"] == "ok"
+    flagged = lia["supercritical_faces_pct"] > 5.0
+    assert flagged == (solver == "coc")
+    assert (lia["verdict"] == "ok") == (not flagged)
 
 
 def test_slow_shallow_inflow_front_is_accepted():
@@ -163,3 +167,67 @@ def test_lake_at_rest_diagnostics_are_quiet():
     assert lia["max_face_froude"] < 1e-9
     assert lia["front_speed_mps"] is None and lia["front_ok"] is True
     assert lia["verdict"] == "ok"
+
+
+def _face(q, h1, z1, z2, u1):
+    """One x face with flow from the left cell: (Eq. 60 ratio, drop flag)."""
+    from segais.core.scheme import _face_diag
+    a = lambda v: np.array([[float(v)]])
+    rel, drop = _face_diag(a(q), a(h1), a(0.0), a(z1), a(z2), a(u1), a(0.0))
+    return float(rel[0, 0]), bool(drop[0, 0])
+
+
+def test_head_change_only_where_eq60_applies():
+    """Eq. 60 is a subcritical step relation: it is scored only for F1 < 1 over a rise the
+    flow can pass. Past the choke point (1 - beta)^2 -> 0 and the ratio is meaningless."""
+    h1, u1 = 1.0, 1.0                       # F1^2 = 0.102, choke at beta = 0.350
+    f2 = u1 * u1 / (G * h1)
+    beta = 0.2
+    rel, _ = _face(1.0, h1, 0.0, beta * h1, u1)
+    assert rel == pytest.approx(abs(f2 / 2 * (beta * beta - 2 * beta) / (1 - beta) ** 2))
+    assert _face(1.0, h1, 0.0, 0.999 * h1, u1)[0] == 0.0      # choked: was 5e4 unguarded
+    assert _face(1.0, h1, 0.0, 0.36 * h1, u1)[0] == 0.0       # just past the choke point
+    assert _face(1.0, h1, 0.0, 0.34 * h1, u1)[0] > 0.0        # just inside it
+    assert _face(1.0, h1, 0.0, 0.2, 4.0)[0] == np.inf         # supercritical: counted apart
+    assert _face(1.0, 0.05, 0.0, 0.0, 0.1)[0] == -1.0         # h1 <= H_CHECK: not checked
+    assert _face(0.0, h1, 0.0, 0.0, 0.0)[0] == -1.0           # no flow: not checked
+    assert _face(1.0, h1, 2.0, 0.0, u1) == (pytest.approx(f2 / 2 * 8 / 9), True)   # drop
+
+
+def test_head_change_verdict_uses_a_percentile():
+    """A few steep faces cannot decide the verdict: the 95th percentile of the per-face
+    maxima is judged, and the maximum is reported next to it."""
+    from segais.core import params as P
+    from segais.core.run import Track, lia_check
+
+    class Grid:
+        valid = np.ones((10, 10), bool)
+        dx = 10.0
+    tr = Track.new((10, 10), 0.01)
+    tr.relx[:, 1:-1] = 0.01
+    tr.relx[0, 1:3] = 0.5                   # 2 of 90 checked faces
+    lia = lia_check(Grid, tr)
+    assert lia["head_faces"] == 90 and lia["rel_head_change_max"] == 0.5
+    assert lia["rel_head_change"] == pytest.approx(0.01) and lia["verdict"] == "ok"
+    tr.relx[:, 1:-1] = 0.5
+    lia = lia_check(Grid, tr)
+    assert lia["rel_head_change"] > P.REL_HEAD_MAX and lia["verdict"] != "ok"
+
+
+def test_supercritical_faces_decide_the_verdict():
+    """The model has no supercritical regime. Faces that went supercritical stay out of the
+    Eq. 60 percentile and the verdict fails once they pass 5 % of the checked faces."""
+    from segais.core.run import Track, lia_check
+
+    class Grid:
+        valid = np.ones((10, 10), bool)
+        dx = 10.0
+    tr = Track.new((10, 10), 0.01)
+    tr.relx[:, 1:-1] = 0.01
+    tr.relx[0, 1:5] = np.inf                # 4 of 90 checked faces: 4.4 %
+    lia = lia_check(Grid, tr)
+    assert lia["supercritical_faces_pct"] == pytest.approx(100 * 4 / 90)
+    assert lia["rel_head_change_max"] == pytest.approx(0.01) and lia["verdict"] == "ok"
+    tr.relx[0, 1:7] = np.inf                # 6 of 90: 6.7 %
+    lia = lia_check(Grid, tr)
+    assert lia["verdict"] != "ok" and "supercritical" in lia["reasons"][0]
