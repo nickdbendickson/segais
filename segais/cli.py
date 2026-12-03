@@ -5,6 +5,7 @@
     segais run deck.par --solver nit
     segais run deck.par --solver nit --backend cpu
     segais run deck.toml --solver nit --path
+    segais run deck.par --solver coa     (or coc, coh, acc)
 """
 import argparse
 import json
@@ -182,6 +183,31 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     return stats
 
 
+def _run_co(solver: str, deck_path: Path, overrides: dict, backend: str) -> dict:
+    """COA / COC / COH / ACC from segais.co. A .toml deck goes through _toml_to_par first."""
+    from .co import run_par as co_run_par
+    from .kernel.deckio import read_par
+    if backend == "numpy":
+        raise SystemExit("the CO solvers have no NumPy path; use --backend auto, cpu, metal or opencl")
+    if deck_path.suffix.lower() == ".toml":
+        deck = load_toml(deck_path, overrides or None)
+        out_dir = deck_path.parent / deck.dirroot
+        with tempfile.TemporaryDirectory() as td:
+            par_path = _toml_to_par(deck, Path(td))
+            stats = co_run_par(str(par_path), solver=solver, backend=backend, log=print)
+        _write_stats(out_dir, deck.resroot, stats)
+        return stats
+    if overrides:
+        raise SystemExit("--sim-time/--cfl/... overrides are applied to .toml decks only for "
+                         "the CO solvers; edit the .par instead")
+    stats = co_run_par(str(deck_path), solver=solver, backend=backend, log=print)
+    par = read_par(str(deck_path))
+    d, r = par.get("dirroot"), par.get("resroot")
+    out_dir = deck_path.parent / (d if isinstance(d, str) else "results")
+    _write_stats(out_dir, (r if isinstance(r, str) else "run").split()[0], stats)
+    return stats
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="segais", description="Segais hybrid flood solver")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -189,12 +215,13 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run a deck")
     run.add_argument("deck", help=".par or .toml file")
     run.add_argument("--solver", default="hyb",
-                     choices=["hyb", "nit"],
-                     help="hyb (default) or nit (Nithila subgrid reference)")
+                     choices=["hyb", "nit", "coa", "coc", "coh", "acc"],
+                     help="hyb (default), nit (Nithila subgrid reference), "
+                          "coa/coc/coh (Boann 8.3.8 CO solvers) or acc (their reference)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: use 4-connected flood-fill for face area")
     run.add_argument("--backend", default="auto",
-                     choices=["auto", "numpy", "cpu", "metal"],
+                     choices=["auto", "numpy", "cpu", "metal", "opencl"],
                      help="auto (compiled CPU when it builds), numpy, cpu, or metal")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
@@ -227,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,
             )
             _write_stats(out_dir, deck.resroot, stats)
+        elif args.solver in ("coa", "coc", "coh", "acc"):
+            stats = _run_co(args.solver, deck_path, overrides, args.backend)
         else:
             from .kernel.engine_hyb import run_par
             from .kernel.deckio import read_par
