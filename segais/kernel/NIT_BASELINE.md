@@ -1,6 +1,6 @@
 # NIT baseline (frozen)
 
-Decision recorded 2026-12-03.
+Decision recorded 2026-12-03. Confirmed after FV1 reference and small-DEM checks.
 
 ## Kept as the reference formulation
 
@@ -20,3 +20,4 @@ Decision recorded 2026-12-03.
 
 Matches ACC on flat beds, conserves mass to ~1e-7, and is fully auditable.
 Differences appear only when the fine DEM contains subgrid topography.
+A minimal FV1 (HLLC) reference exists for flat-bed side-by-side checks; it does not change the NIT baseline.
