@@ -20,26 +20,61 @@ from .loaders.par import load_par
 from .loaders.toml import load_toml
 
 
-def _toml_to_par(deck, td: Path) -> Path:
-    """Write a minimal .par + DEM so engine_hyb.run_par can consume a TOML deck."""
-    dem_path = td / "dem.asc"
-    from .kernel.deckio import _write_asc
-    _write_asc(str(dem_path), deck.z, deck.xll, deck.yll, deck.dx)
-    par_path = td / "run.par"
+def _toml_to_par(deck, td: Path, out_dir: Path) -> Path:
+    """Write a .par (plus DEM, Manning grid, start depth, .bci and .bdy) that carries every
+    input of a TOML deck, so the HYB and CO engines run it as they would run the .par.
+
+    dirroot is the absolute output folder, so the rasters land next to the TOML deck and
+    not in the temporary folder that holds this .par.
+    """
+    from .kernel.deckio import _write_asc, NODATA
+    valid = deck.valid if deck.valid is not None else np.isfinite(deck.z)
+    _write_asc(str(td / "dem.asc"), np.where(valid, deck.z, NODATA),
+               deck.xll, deck.yll, deck.dx, fmt="%.4f")
+    _write_asc(str(td / "n.asc"), np.asarray(deck.n, float), deck.xll, deck.yll, deck.dx,
+               fmt="%.5f")
     lines = [
-        f"demfile {dem_path.name}",
-        f"fpfric {float(deck.n.flat[0])}",
-        f"sim_time {deck.sim_time}",
-        f"initial_tstep {deck.initial_tstep}",
-        f"cfl {deck.cfl}",
-        f"inittm_depth {deck.arr_depth}",
-        f"dirroot {deck.dirroot}",
+        "demfile dem.asc",
+        "manningfile n.asc",
+        f"fpfric {float(np.asarray(deck.n).flat[0])}",
+        f"sim_time {float(deck.sim_time)}",
+        f"initial_tstep {float(deck.initial_tstep)}",
+        f"cfl {float(deck.cfl)}",
+        f"inittm_depth {float(deck.arr_depth)}",
+        f"saveint {float(deck.saveint)}",
+        f"dirroot {out_dir.resolve()}",
         f"resroot {deck.resroot}",
     ]
+    if deck.massint > 0:
+        lines.append(f"massint {float(deck.massint)}")
+    if deck.h0 is not None and np.any(deck.h0 > 0):
+        _write_asc(str(td / "start.asc"), np.where(valid, deck.h0, 0.0),
+                   deck.xll, deck.yll, deck.dx, fmt="%.4f")
+        lines.append("startfile start.asc")
+    if deck.sources or deck.free:
+        ny, _nx = deck.z.shape
+        ytop = deck.yll + ny * deck.dx
+        bci, bdy = [], ["segais: written from a TOML deck"]
+        for k, (j, i, ser) in enumerate(deck.sources):
+            x = deck.xll + (i + 0.5) * deck.dx
+            y = ytop - (j + 0.5) * deck.dx
+            name = f"src{k}"
+            bci.append(f"P {x:.6f} {y:.6f} QVAR {name}")
+            bdy.append(name)
+            bdy.append(f"{len(ser.times)} seconds")
+            bdy += [f"{float(v)!r} {float(t)!r}" for t, v in zip(ser.times, ser.values)]
+        for side in sorted(deck.free):
+            bci.append(f"{side} -1e30 1e30 FREE")
+        (td / "run.bci").write_text("\n".join(bci) + "\n")
+        lines.append("bcifile run.bci")
+        if deck.sources:
+            (td / "run.bdy").write_text("\n".join(bdy) + "\n")
+            lines.append("bdyfile run.bdy")
     if deck.physicalinflow:
         lines.append("physicalinflow")
     if not deck.fric2d:
         lines.append("1dfriction")
+    par_path = td / "run.par"
     par_path.write_text("\n".join(lines) + "\n")
     return par_path
 
@@ -87,15 +122,30 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     from .kernel.nit_tables import build_tables, cell_volume
     from .kernel.engine_nit_ref import (
         nit_step, add_source_volume, depth_from_eta, cell_speed, suggest_dt,
+        wall_nodata, free_edge_outflow,
     )
     from .kernel.deckio import _write_asc, NODATA
 
+    # No-data cells become walls so they never take water (they used to be -9999 m pits).
+    z_coarse, valid = wall_nodata(deck.z, deck.nodata, deck.valid)
     if deck.z_fine is not None and deck.r > 1:
-        tables = build_tables(deck.z_fine, r=deck.r, dx_fine=deck.dx_fine)
-        eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
+        z_fine, ok_fine = wall_nodata(deck.z_fine, deck.nodata_fine)
+        ny_c, nx_c = deck.z.shape
+        # a coarse cell is valid while any of its sub-cells is
+        valid &= ok_fine.reshape(ny_c, deck.r, nx_c, deck.r).any(axis=(1, 3))
+        if not valid.any():
+            raise ValueError("no coarse cell has a valid sub-cell")
+        z_fine = np.where(np.repeat(np.repeat(valid, deck.r, 0), deck.r, 1), z_fine,
+                          float(z_fine.max()))
+        tables = build_tables(z_fine, r=deck.r, dx_fine=deck.dx_fine)
     else:
-        tables = build_tables(deck.z, r=1, dx_fine=deck.dx)
-        eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
+        tables = build_tables(z_coarse, r=1, dx_fine=deck.dx)
+    h0 = deck.h0 if deck.h0 is not None else 0.0
+    # start surface: the coarse DEM plus the start depth, as before; walls start dry
+    eta = np.where(valid, z_coarse + h0, tables["zbed"])
+    for j, i, _s in deck.sources:
+        if not valid[j, i]:
+            raise ValueError(f"source cell ({j}, {i}) is a no-data cell")
 
     eta = np.array(eta, dtype=np.float64, copy=True)
     n_field = np.asarray(deck.n, float)
@@ -121,6 +171,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             cpu_note = str(e)
     V0 = float(np.sum(cell_volume(eta, tables)))
     vol_in = 0.0
+    vol_out = 0.0
+    qfree: dict = {}
     t0 = time.perf_counter()
     t = 0.0
     steps = 0
@@ -148,6 +200,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path)
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
+        if deck.free:
+            vol_out += free_edge_outflow(eta, qfree, tables, deck.free, n_field, step)
         h = depth_from_eta(eta, tables)
         h_max = np.maximum(h_max, h)
         vel_max = np.maximum(vel_max, cell_speed(eta, qx, qy, tables))
@@ -157,7 +211,6 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         min_dt = min(min_dt, step)
     wall = time.perf_counter() - t0
     V1 = float(np.sum(cell_volume(eta, tables)))
-    valid = deck.valid if deck.valid is not None else np.ones(eta.shape, dtype=bool)
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         root = str(out_dir / deck.resroot)
@@ -167,9 +220,11 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     stats = {
         "steps": steps,
         "wall_s": wall,
-        "mass_error_m3": V1 - V0 - vol_in,
+        "mass_error_m3": V1 - V0 - vol_in + vol_out,
         "final_volume": V1,
         "vol_in_m3": vol_in,
+        "vol_out_m3": vol_out,
+        "free_edges": "".join(sorted(deck.free)),
         "max_depth_m": float(np.nanmax(h_max)) if h_max.size else 0.0,
         "max_velocity_mps": float(np.nanmax(vel_max)) if vel_max.size else 0.0,
         "min_dt_s": min_dt if steps else None,
@@ -193,7 +248,7 @@ def _run_co(solver: str, deck_path: Path, overrides: dict, backend: str) -> dict
         deck = load_toml(deck_path, overrides or None)
         out_dir = deck_path.parent / deck.dirroot
         with tempfile.TemporaryDirectory() as td:
-            par_path = _toml_to_par(deck, Path(td))
+            par_path = _toml_to_par(deck, Path(td), out_dir)
             stats = co_run_par(str(par_path), solver=solver, backend=backend, log=print)
         _write_stats(out_dir, deck.resroot, stats)
         return stats
@@ -243,6 +298,10 @@ def main(argv: list[str] | None = None) -> int:
             }.items() if v is not None
         }
         deck_path = Path(args.deck)
+        if args.backend == "metal" and args.solver in ("hyb", "nit"):
+            print("warning: the HYB Metal kernels have never been compiled or run on a Mac "
+                  "GPU; NIT has no Metal path. Check the result against --backend cpu.",
+                  file=sys.stderr)
 
         if args.solver == "nit":
             if deck_path.suffix.lower() == ".toml":
@@ -261,10 +320,11 @@ def main(argv: list[str] | None = None) -> int:
             from .kernel.deckio import read_par
             if deck_path.suffix.lower() == ".toml":
                 deck = load_toml(deck_path, overrides or None)
+                out_dir = deck_path.parent / deck.dirroot
                 with tempfile.TemporaryDirectory() as td:
-                    par_path = _toml_to_par(deck, Path(td))
+                    par_path = _toml_to_par(deck, Path(td), out_dir)
                     stats = run_par(str(par_path), backend=args.backend)
-                _write_stats(deck_path.parent / deck.dirroot, deck.resroot, stats)
+                _write_stats(out_dir, deck.resroot, stats)
             else:
                 stats = run_par(str(deck_path), backend=args.backend)
                 par = read_par(str(deck_path))

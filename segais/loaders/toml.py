@@ -50,6 +50,10 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         for x, y, name in pts:
             i = int(np.floor((x - xll) / dx))
             j = int(np.floor((ytop - y) / dx))
+            if not (0 <= i < nx and 0 <= j < ny):
+                raise ValueError(f"source {name} outside DEM")
+            if name not in series:
+                raise ValueError(f"no series '{name}' in .bdy")
             sources.append((j, i, series[name]))
 
     time = cfg.get("time", {})
@@ -60,8 +64,12 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     z_fine = None
     r = int(domain.get("r", 1))
     dx_fine = 0.0
+    nodata_fine = -9999.0
     if "dem_fine" in domain:
-        z_fine, *_rest, _nd = _read_asc(wd / domain["dem_fine"])
+        z_fine, *_rest, nodata_fine = _read_asc(wd / domain["dem_fine"])
+        if z_fine.shape != (ny * r, nx * r):
+            raise ValueError(
+                f"dem_fine is {z_fine.shape}; with r={r} it must be {(ny * r, nx * r)}")
         dx_fine = float(domain.get("dx_fine", dx / max(r, 1)))
 
     return Deck(
@@ -81,6 +89,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         z_fine=z_fine,
         r=r,
         dx_fine=dx_fine,
+        nodata_fine=nodata_fine,
     )
 
 

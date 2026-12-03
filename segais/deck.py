@@ -48,6 +48,7 @@ class Deck:
     z_fine: np.ndarray | None = None
     r: int = 1
     dx_fine: float = 0.0
+    nodata_fine: float = -9999.0
 
     def __post_init__(self):
         if self.valid is None:

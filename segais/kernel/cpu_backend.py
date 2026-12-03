@@ -53,40 +53,64 @@ def _openmp_flags():
     return [], []
 
 
-def build_hyb_cpu(spec: Spec, log=None) -> str:
-    """Compile the HYB CPU library; return path to the .so/.dylib. Cached by source hash."""
-    sources = [spec.cpu_source]
-    if getattr(spec, "extra_sources", ()):
-        sources.extend(spec.extra_sources)
-    metal = getattr(spec, "kernel_source", None) or getattr(spec, "metal_source", None)
-    blobs = []
-    for p in sources + ([metal] if metal else []):
-        if p and os.path.isfile(p):
-            with open(p, "rb") as f:
-                blobs.append(f.read())
-    h = hashlib.sha256(b"".join(blobs)).hexdigest()[:16]
-    cache = os.path.join(
-        os.path.expanduser("~/.cache/segais"),
-        f"hyb-{h}-{platform.machine()}.so",
-    )
-    if os.path.isfile(cache):
-        return cache
-    os.makedirs(os.path.dirname(cache), exist_ok=True)
+def cache_dir() -> str:
+    d = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                     "segais")
+    os.makedirs(d, exist_ok=True)
+    return d
 
+
+def compile_cached(tag: str, main_source: str, hashed: list, log=None) -> str:
+    """Compile main_source into a shared library cached under ~/.cache/segais.
+
+    The cache key hashes every file in `hashed` (sources and headers), the compiler, the
+    flags and the machine, so a changed header or compiler rebuilds. The library is
+    written to a private temporary name and renamed into place, so two runs starting
+    at once (parallel lanes) never load a half-written file.
+    """
     cxx = os.environ.get("CXX", "c++")
     cflags, lflags = _openmp_flags()
-    cmd = [
-        cxx, "-shared", "-fPIC", "-O3", "-std=c++17",
-        "-ffp-contract=off",
-    ] + cflags + [spec.cpu_source, "-o", cache] + lflags
+    base = ["-shared", "-fPIC", "-O3", "-std=c++17", "-ffp-contract=off",
+            "-I" + os.path.dirname(os.path.abspath(main_source))]
+    h = hashlib.sha256()
+    for p in hashed:
+        if p and os.path.isfile(p):
+            with open(p, "rb") as f:
+                h.update(f.read())
+    h.update(" ".join([cxx] + base + cflags + lflags).encode())
+    ext = ".dylib" if sys.platform == "darwin" else ".so"
+    out = os.path.join(cache_dir(), f"{tag}-{h.hexdigest()[:16]}-{platform.machine()}{ext}")
+    if os.path.isfile(out):
+        return out
+    tmp = f"{out}.{os.getpid()}.tmp"
+    cmd = [cxx] + base + cflags + [main_source, "-o", tmp] + lflags
     if log:
-        log("compiling HYB CPU: " + " ".join(cmd))
-    r = subprocess.run(cmd, capture_output=True, text=True)
+        log(f"compiling {tag} CPU: " + " ".join(cmd))
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as e:
+        raise BackendError(f"{tag} CPU compile could not start ({cxx}): {e}")
     if r.returncode != 0:
-        raise BackendError(
-            "HYB CPU compile failed:\n" + (r.stderr or r.stdout or "no output")
-        )
-    return cache
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise BackendError(f"{tag} CPU compile failed:\n" + (r.stderr or r.stdout or "no output"))
+    os.replace(tmp, out)
+    if not cflags and log:
+        log(f"{tag} CPU: no OpenMP found for {cxx}; the library runs on one core")
+    return out
+
+
+def build_hyb_cpu(spec: Spec, log=None) -> str:
+    """Compile the HYB CPU library; return path to the .so/.dylib. Cached by source hash."""
+    here = os.path.dirname(os.path.abspath(spec.cpu_source))
+    hashed = [spec.cpu_source, os.path.join(here, "mf_shim.h")]
+    hashed += list(getattr(spec, "extra_sources", ()) or ())
+    metal = getattr(spec, "kernel_source", None) or getattr(spec, "metal_source", None)
+    if metal:
+        hashed.append(metal)
+    return compile_cached("hyb", spec.cpu_source, hashed, log)
 
 
 class HybCpuBackend:
