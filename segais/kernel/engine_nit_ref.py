@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .nit_tables import cell_volume, invert_eta, face_wetted_area
+from .nit_tables import cell_volume_ij, invert_eta_ij, face_wetted_area
 
 G = 9.81
 
@@ -64,7 +64,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05):
             qy_b = qy_new[j, i] if j > 0 else 0.0
             qy_t = qy_new[j + 1, i] if j < ny - 1 else 0.0
             dV = -dt * ((qx_r - qx_l) + (qy_t - qy_b)) * dx
-            V_old = float(cell_volume(eta[j:j + 1, i:i + 1], tables))
+            V_old = cell_volume_ij(eta[j, i], j, i, tables)
             V_new = max(V_old + dV, 0.0)
-            eta_new[j, i] = float(invert_eta(np.array([[V_new]]), tables))
+            eta_new[j, i] = invert_eta_ij(V_new, j, i, tables)
     return eta_new, qx_new, qy_new
