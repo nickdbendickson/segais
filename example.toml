@@ -1,0 +1,22 @@
+# Segais example deck (primary interface)
+
+[domain]
+dem = "dem.asc"
+roughness = 0.06
+# roughness_file = "n.asc"
+arrival_depth = 0.0305
+
+[time]
+sim_time = 43200.0
+initial_tstep = 10.0
+cfl = 0.5
+
+[sources]
+bci = "run.bci"
+bdy = "run.bdy"
+# physicalinflow = true
+
+[output]
+dirroot = "results"
+resroot = "run"
+saveint = 3600.0
