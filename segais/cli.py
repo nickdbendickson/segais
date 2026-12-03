@@ -3,6 +3,7 @@
     segais run deck.par
     segais run deck.toml --sim-time 86400 --cfl 0.4
     segais run deck.toml --solver nit
+    segais run deck.toml --solver nit --path
 """
 import argparse
 import tempfile
@@ -38,14 +39,16 @@ def _toml_to_par(deck, td: Path) -> Path:
     return par_path
 
 
-def _run_nit_ref(deck, dt: float | None = None):
-    """NIT reference path. Uses fine DEM + r when present; otherwise r=1."""
+def _run_nit_ref(deck, dt: float | None = None, path: bool = False):
+    """NIT reference path. Uses fine DEM + r when present; otherwise r=1.
+
+    path=True selects the 4-connected flood-fill face area.
+    """
     from .kernel.nit_tables import build_tables, cell_volume
     from .kernel.engine_nit_ref import nit_step
 
     if deck.z_fine is not None and deck.r > 1:
         tables = build_tables(deck.z_fine, r=deck.r, dx_fine=deck.dx_fine)
-        # coarse eta from coarse bed + h0 (h0 is on the coarse grid)
         eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
     else:
         tables = build_tables(deck.z, r=1, dx_fine=deck.dx)
@@ -58,7 +61,7 @@ def _run_nit_ref(deck, dt: float | None = None):
     t = 0.0
     steps = 0
     while t < deck.sim_time:
-        eta, qx, qy = nit_step(eta, qx, qy, tables, dt)
+        eta, qx, qy = nit_step(eta, qx, qy, tables, dt, path=path)
         t += dt
         steps += 1
         if steps > 100000:
@@ -76,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--solver", default="hyb",
                      choices=["hyb", "nit"],
                      help="hyb (default) or nit (Nithila subgrid reference)")
+    run.add_argument("--path", action="store_true",
+                     help="NIT only: use 4-connected flood-fill for face area")
     run.add_argument("--backend", default="numpy",
                      choices=["numpy", "auto", "cpu", "metal"],
                      help="numpy (reference) or compiled backend (hyb only)")
@@ -105,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                 deck = load_toml(deck_path, overrides or None)
             else:
                 deck = load_par(deck_path)
-            stats = _run_nit_ref(deck)
+            stats = _run_nit_ref(deck, path=args.path)
         else:
             from .kernel.engine_hyb import run_par
             if deck_path.suffix.lower() == ".toml":
