@@ -3,6 +3,7 @@
     segais run deck.par
     segais run deck.toml --sim-time 86400 --cfl 0.4
     segais run deck.toml --solver nit
+    segais run deck.toml --solver nit --backend cpu
     segais run deck.toml --solver nit --path
 """
 import argparse
@@ -39,10 +40,11 @@ def _toml_to_par(deck, td: Path) -> Path:
     return par_path
 
 
-def _run_nit_ref(deck, dt: float | None = None, path: bool = False):
+def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str = "numpy"):
     """NIT reference path. Uses fine DEM + r when present; otherwise r=1.
 
     path=True selects the 4-connected flood-fill face area.
+    backend="cpu" uses the compiled OpenMP kernel (higher-sill only).
     """
     from .kernel.nit_tables import build_tables, cell_volume
     from .kernel.engine_nit_ref import nit_step
@@ -58,10 +60,16 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False):
     qx = np.zeros((ny, nx + 1))
     qy = np.zeros((ny + 1, nx))
     dt = dt or min(deck.initial_tstep, 1.0)
+    use_cpu = backend == "cpu" and not path
+    if use_cpu:
+        from .kernel.nit_backend import nit_step_cpu
     t = 0.0
     steps = 0
     while t < deck.sim_time:
-        eta, qx, qy = nit_step(eta, qx, qy, tables, dt, path=path)
+        if use_cpu:
+            eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, dt)
+        else:
+            eta, qx, qy = nit_step(eta, qx, qy, tables, dt, path=path)
         t += dt
         steps += 1
         if steps > 100000:
@@ -83,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
                      help="NIT only: use 4-connected flood-fill for face area")
     run.add_argument("--backend", default="numpy",
                      choices=["numpy", "auto", "cpu", "metal"],
-                     help="numpy (reference) or compiled backend (hyb only)")
+                     help="numpy (reference) or cpu (compiled NIT / HYB)")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)
@@ -110,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
                 deck = load_toml(deck_path, overrides or None)
             else:
                 deck = load_par(deck_path)
-            stats = _run_nit_ref(deck, path=args.path)
+            stats = _run_nit_ref(deck, path=args.path, backend=args.backend)
         else:
             from .kernel.engine_hyb import run_par
             if deck_path.suffix.lower() == ".toml":
