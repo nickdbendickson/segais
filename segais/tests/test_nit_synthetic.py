@@ -1,7 +1,7 @@
 """Synthetic tests for Nithila-style volume and face-area tables."""
 import numpy as np
 
-from segais.kernel.nit_tables import build_tables, cell_volume, invert_eta, face_wetted_area
+from segais.kernel.nit_tables import build_tables, cell_volume_ij, invert_eta_ij, face_wetted_area
 
 
 def test_volume_channel_roundtrip():
@@ -11,11 +11,11 @@ def test_volume_channel_roundtrip():
     tables = build_tables(dem, r=2, dx_fine=1.0)
 
     eta = 9.0
-    V = float(cell_volume(np.array([[eta]]), tables))
+    V = cell_volume_ij(eta, 0, 0, tables)
     # One sub-cell of depth 1 m → 1 m³
     assert abs(V - 1.0) < 1e-8
 
-    eta_back = float(invert_eta(np.array([[V]]), tables))
+    eta_back = invert_eta_ij(V, 0, 0, tables)
     assert abs(eta_back - eta) < 1e-4
 
 
@@ -34,6 +34,7 @@ def test_face_higher_sill():
 def test_mass_conservation_step():
     """A short free-flow step should not invent or destroy volume."""
     from segais.kernel.engine_nit_ref import nit_step
+    from segais.kernel.nit_tables import cell_volume
 
     dem = np.full((4, 4), 10.0)
     dem[0:2, 1] = 8.0
