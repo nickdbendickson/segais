@@ -45,7 +45,8 @@ def _flood(dem, eta, start_mask):
     return visited
 
 
-def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, axis="x"):
+def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, axis="x",
+                            crest=None):
     """Path-traced wetted face area.
 
     dem_left, dem_right : (r, r) fine beds of the two coarse cells that share
@@ -58,7 +59,8 @@ def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, a
     dry, so water can enter a dry cell through a slot. Asking for wet water on both sides,
     as this function once did, left every dry cell dry for ever.
     The return is an area: sum of depth over the higher sill times dx_fine,
-    not a wet length.
+    not a wet length. crest, when given, is a minimum spill level for the whole face
+    (a levee or road crest placed on the face by segais.terrain).
     """
     seed_l = dem_left < eta_left
     seed_r = dem_right < eta_right
@@ -77,6 +79,8 @@ def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, a
         face_wet = wet_r
     else:
         face_wet = wet_l & wet_r
+    if crest is not None:
+        z_face = np.maximum(z_face, crest)
     eta_f = max(eta_left, eta_right)
     depth = np.maximum(eta_f - z_face, 0.0)
     return float(np.sum(np.where(face_wet, depth, 0.0)) * dx_fine)

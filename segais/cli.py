@@ -6,6 +6,7 @@
     segais run deck.par --solver nit --backend cpu
     segais run deck.toml --solver nit --path
     segais run deck.par --solver coa     (or acc, coc, coh)
+    segais condition deck.toml           (condition the fine DEM; see segais/terrain)
 """
 import argparse
 import json
@@ -77,7 +78,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             raise ValueError("no coarse cell has a valid sub-cell")
         z_fine = np.where(np.repeat(np.repeat(valid, deck.r, 0), deck.r, 1), z_fine,
                           float(z_fine.max()))
-        tables = build_tables(z_fine, r=deck.r, dx_fine=deck.dx_fine)
+        tables = build_tables(z_fine, r=deck.r, dx_fine=deck.dx_fine,
+                              crest_x=deck.crest_x, crest_y=deck.crest_y)
     else:
         tables = build_tables(z_coarse, r=1, dx_fine=deck.dx)
     h0 = deck.h0 if deck.h0 is not None else 0.0
@@ -178,6 +180,38 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     return stats
 
 
+def _condition(deck_path: Path, out: str | None, name: str | None) -> int:
+    """Condition a deck's fine DEM as its [terrain] table says and write the results."""
+    from .terrain import condition_from_config
+    if deck_path.suffix.lower() != ".toml":
+        raise SystemExit("segais condition needs a .toml deck with a [terrain] table")
+    deck = load_toml(deck_path)
+    if deck.z_fine is None:
+        raise SystemExit("the deck has no dem_fine to condition")
+    if not deck.terrain:
+        raise SystemExit("the deck has no [terrain] table")
+    res = condition_from_config(deck.z_fine, deck.dx_fine, deck.r, deck.terrain,
+                                base_dir=deck_path.parent, xll=deck.xll, yll=deck.yll,
+                                nodata=deck.nodata_fine)
+    out_dir = Path(out) if out else deck_path.parent / deck.dirroot
+    paths = res.write(out_dir, name or deck.resroot, nodata=deck.nodata_fine)
+    s = res.summary()
+    for e in res.log:
+        label = f" {e['name']}" if e.get("name") is not None else ""
+        print(f"{e['stage']}{label}: {e.get('status', 'done')}, "
+              f"cut {e['cut_volume_m3']:.1f} m3, fill {e['fill_volume_m3']:.1f} m3"
+              + (f" ({e['reason']})" if e.get("reason") else ""))
+    print(f"changed {s['pixels_changed']} pixels ({s['pixels_changed_pct']:.2f} %), "
+          f"cut {s['cut_volume_m3']:.1f} m3, fill {s['fill_volume_m3']:.1f} m3, "
+          f"{s.get('faces_raised', 0)} faces raised")
+    print(f"trapped storage {s['trapped_storage_before_m3']:.1f} -> "
+          f"{s['trapped_storage_after_m3']:.1f} m3; "
+          f"largest storage change in one cell {s['largest_cell_storage_change_pct']:.1f} %")
+    print(f"wrote {paths['fine']}, {paths['faces']}, {paths['delta']}, {paths['log']}")
+    print('to use them, set in [domain]: dem_fine = "..." and face_crests = "..."')
+    return 0
+
+
 def _run_core(solver: str, deck, backend: str, out_dir: Path) -> dict:
     """ACC / COA / COC / COH / HYB on segais.core (written from the published methods)."""
     from .core import run_deck
@@ -209,7 +243,15 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--arrival-depth", type=float)
     run.add_argument("--saveint", type=float)
 
+    cond = sub.add_parser("condition",
+                          help="condition a deck's fine DEM for the sub-grid tables")
+    cond.add_argument("deck", help=".toml deck with dem_fine and a [terrain] table")
+    cond.add_argument("--out", help="output folder (default: the deck's dirroot)")
+    cond.add_argument("--name", help="output file stem (default: the deck's resroot)")
+
     args = p.parse_args(argv)
+    if args.cmd == "condition":
+        return _condition(Path(args.deck), args.out, args.name)
     if args.cmd == "run":
         overrides = {
             k: v for k, v in {

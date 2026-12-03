@@ -18,11 +18,17 @@ from __future__ import annotations
 import numpy as np
 
 
-def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
+def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float,
+                 crest_x: np.ndarray | None = None, crest_y: np.ndarray | None = None):
     """Build tables from a fine DEM.
 
     Returns a dict with volume tables (s, asub), face z_max arrays,
     and the fine DEM blocks (dem_blocks) for path tracing.
+
+    crest_x and crest_y are optional minimum spill levels for the faces (-inf = none), as
+    written by segais.terrain: one level per face, (nyc, nxc + 1) and (nyc + 1, nxc), or
+    one per sub-edge with a trailing axis of length r. Each sub-edge is raised to at least
+    its crest level. The volume tables do not change.
     """
     nyf, nxf = dem_fine.shape
     if nyf % r or nxf % r:
@@ -63,7 +69,24 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
                 top = dem[j, 0, i, scol] if j < nyc else dem[-1, -1, i, scol]
                 faces_y[j, i, scol] = max(bot, top)
 
+    for name, crest, faces in (("crest_x", crest_x, faces_x), ("crest_y", crest_y, faces_y)):
+        if crest is None:
+            continue
+        crest = np.asarray(crest, float)
+        if crest.shape == faces.shape[:2]:
+            crest = np.repeat(crest[..., None], r, axis=-1)
+        if crest.shape != faces.shape:
+            raise ValueError(f"{name} is {crest.shape}; it must be {faces.shape[:2]} "
+                             f"or {faces.shape}")
+        np.maximum(faces, crest, out=faces)
+        if name == "crest_x":
+            crest_x = crest
+        else:
+            crest_y = crest
+
     return {
+        "crest_x": crest_x,
+        "crest_y": crest_y,
         "s": s,
         "zbed": zbed,
         "asub": asub,
