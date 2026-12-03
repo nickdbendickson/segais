@@ -79,7 +79,7 @@ def test_compiled_matches_reference(face_rule, friction):
     cpu = nit_step_cpu(eta.copy(), qx.copy(), qy.copy(), tables, 0.5, n=0.04,
                        face_rule=face_rule, friction=friction)
     for u, v in zip(ref, cpu):
-        assert np.allclose(u, v, rtol=0, atol=1e-10)
+        assert np.array_equal(u, v)          # bit-identical
 
 
 @pytest.mark.skipif(not HAVE_CXX, reason="no C++ compiler")

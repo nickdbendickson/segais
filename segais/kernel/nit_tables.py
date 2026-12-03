@@ -108,13 +108,14 @@ def cell_volume(eta, tables):
     """
     eta = np.asarray(eta, float)
     s = tables["s"]
-    return np.maximum(eta[..., None] - s, 0.0).sum(axis=-1) * tables["asub"]
+    # summed in order (cumsum), as the compiled kernel does; np.sum would sum pairwise
+    return np.cumsum(np.maximum(eta[..., None] - s, 0.0), axis=-1)[..., -1] * tables["asub"]
 
 
 def cell_volume_ij(eta_ij: float, j: int, i: int, tables) -> float:
     """Volume of a single coarse cell at elevation eta_ij."""
     s = tables["s"][j, i]
-    return float(np.sum(np.maximum(eta_ij - s, 0.0)) * tables["asub"])
+    return float(np.cumsum(np.maximum(eta_ij - s, 0.0))[-1] * tables["asub"])
 
 
 def _exclusive_cumsum(s):
