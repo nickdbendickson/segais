@@ -1,0 +1,88 @@
+"""TOML deck loader (primary interface) with CLI override support."""
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    import tomli as tomllib  # type: ignore
+
+from ..deck import Deck, Series
+from .par import _read_asc, _read_bci, _read_bdy
+
+
+def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck:
+    path = Path(path)
+    wd = path.parent
+    with open(path, "rb") as f:
+        cfg = tomllib.load(f)
+    if overrides:
+        _apply_overrides(cfg, overrides)
+
+    domain = cfg.get("domain", {})
+    dem = wd / domain["dem"]
+    z, xll, yll, dx, nodata = _read_asc(dem)
+    ny, nx = z.shape
+    valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
+
+    n_def = float(domain.get("roughness", 0.05))
+    n = np.full((ny, nx), n_def, dtype=np.float64)
+    if "roughness_file" in domain:
+        n_arr, *_rest, n_nodata = _read_asc(wd / domain["roughness_file"])
+        good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
+        n = np.where(good, n_arr, n)
+
+    h0 = None
+    if "start" in domain:
+        h_arr, *_rest, h_nodata = _read_asc(wd / domain["start"])
+        good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
+        h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
+
+    sources: list[tuple[int, int, Series]] = []
+    free: set[str] = set()
+    src = cfg.get("sources", {})
+    if "bci" in src:
+        free, pts = _read_bci(wd / src["bci"])
+        series = _read_bdy(wd / src["bdy"]) if "bdy" in src else {}
+        ytop = yll + ny * dx
+        for x, y, name in pts:
+            i = int(np.floor((x - xll) / dx))
+            j = int(np.floor((ytop - y) / dx))
+            sources.append((j, i, series[name]))
+
+    time = cfg.get("time", {})
+    out = cfg.get("output", {})
+    sim_time = float(time.get("sim_time", 0.0))
+    return Deck(
+        z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
+        sources=sources, free=free,
+        sim_time=sim_time,
+        initial_tstep=float(time.get("initial_tstep", 10.0)),
+        cfl=float(time.get("cfl", 0.5)),
+        massint=float(time.get("massint", 0.0)),
+        saveint=float(out.get("saveint", sim_time + 10.0)),
+        arr_depth=float(domain.get("arrival_depth", 0.0)),
+        physicalinflow=bool(src.get("physicalinflow", False)),
+        fric2d=not bool(domain.get("friction_1d", False)),
+        dirroot=str(out.get("dirroot", "results")),
+        resroot=str(out.get("resroot", "run")),
+        h0=h0,
+    )
+
+
+def _apply_overrides(cfg: dict, overrides: dict[str, Any]) -> None:
+    """Flat CLI overrides: --sim-time, --cfl, --roughness, etc."""
+    mapping = {
+        "sim_time": ("time", "sim_time"),
+        "cfl": ("time", "cfl"),
+        "initial_tstep": ("time", "initial_tstep"),
+        "roughness": ("domain", "roughness"),
+        "arrival_depth": ("domain", "arrival_depth"),
+        "saveint": ("output", "saveint"),
+    }
+    for key, value in overrides.items():
+        if key in mapping:
+            section, field = mapping[key]
+            cfg.setdefault(section, {})[field] = value
