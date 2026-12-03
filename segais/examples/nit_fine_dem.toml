@@ -1,0 +1,16 @@
+# Minimal NIT fine-DEM smoke deck (r=2).
+# Coarse 4x4, fine 8x8 with a channel in one cell.
+
+[domain]
+dem = "coarse.asc"
+dem_fine = "fine.asc"
+r = 2
+dx_fine = 1.0
+roughness = 0.05
+
+[time]
+sim_time = 10.0
+initial_tstep = 0.5
+
+[output]
+saveint = 100
