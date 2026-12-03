@@ -55,6 +55,15 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     time = cfg.get("time", {})
     out = cfg.get("output", {})
     sim_time = float(time.get("sim_time", 0.0))
+
+    # NIT subgrid (optional)
+    z_fine = None
+    r = int(domain.get("r", 1))
+    dx_fine = 0.0
+    if "dem_fine" in domain:
+        z_fine, *_rest, _nd = _read_asc(wd / domain["dem_fine"])
+        dx_fine = float(domain.get("dx_fine", dx / max(r, 1)))
+
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
         sources=sources, free=free,
@@ -69,6 +78,9 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         dirroot=str(out.get("dirroot", "results")),
         resroot=str(out.get("resroot", "run")),
         h0=h0,
+        z_fine=z_fine,
+        r=r,
+        dx_fine=dx_fine,
     )
 
 
