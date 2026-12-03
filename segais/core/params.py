@@ -18,12 +18,13 @@ THETA_DEFAULT = 0.7
 CBRT_ITERS = 4      # Newton iterations for the cube root in hf^(7/3) (see README)
 NODATA = -9999.0
 
-# section 9 applicability diagnostics (read-only, never change the solution)
-H_CHECK = 0.1          # section 9 diagnostics look only at water deeper than this (m); cpu.cpp H_CHECK must match
-FR_CHECK = 0.5          # Froude number above which the dropped advection term matters
-FR_AREA_FRAC = 0.05     # verdict: Fr > FR_CHECK on more than this share of the wetted area
-HEAD_RISE_MAX = 0.1     # verdict: total-head rise along the flow above this (m)
-S_MIN = 1e-4            # floor on the bed slope for a point inflow's normal depth
+# Section 9b applicability criteria of Cozzolino et al. (2019) [C19]. Read-only: they never
+# change the solution. H_CHECK and DROP_RATIO are also used by cpu.cpp, which receives them
+# through cpu.Config (fields h_check, drop_ratio), so the two builds always agree.
+H_CHECK = 0.1           # faces/cells are checked only where the upstream depth exceeds this (m)
+H_LIM = 0.02            # [C19] Sec. 7.1: largest acceptable front-shock height (m), Eqs. 19-20
+REL_HEAD_MAX = 0.05     # [C19] Sec. 7.2: largest acceptable |dH/h1| (Eq. 60)
+DROP_RATIO = 1.56       # [C19] Sec. 7.2 (Eq. 44, F = F_w): no solution when z1 - z2 > 1.56 h1
 
 # theta modes
 THETA_FIXED = 0

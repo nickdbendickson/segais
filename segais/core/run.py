@@ -41,17 +41,22 @@ class Track:
     inittm: np.ndarray
     maxtm: np.ndarray
     arr_depth: float
-    frmax: np.ndarray        # per cell: max Froude number of its faster face (section 9)
-    head: np.ndarray         # [max head rise along a face in the flow direction] (section 9)
-    dropx: np.ndarray        # x faces flagged as bed drops crossed by water (section 9)
+    frmax: np.ndarray        # section 9: per cell, max face Froude number where h > H_CHECK
+    relhead: np.ndarray      # section 9b: [max |dH/h1| over faces and time] ([C19] Eq. 60)
+    dropx: np.ndarray        # section 9b: x faces where z1 - z2 > DROP_RATIO * h1 at some time
     dropy: np.ndarray
+    tfront: np.ndarray       # section 9b: first time h > H_DRY (-9999 never)
+    deep: np.ndarray         # section 9b: cell has held h > H_CHECK
+    recede: np.ndarray       # section 9b: cell went from h > H_CHECK to h < H_DRY
 
     @classmethod
     def new(cls, shape, arr_depth):
         ny, nx = shape
         return cls(np.zeros(shape), np.zeros(shape), np.full(shape, P.NODATA),
                    np.full(shape, P.NODATA), float(arr_depth), np.zeros(shape), np.zeros(1),
-                   np.zeros((ny, nx + 1), np.uint8), np.zeros((ny + 1, nx), np.uint8))
+                   np.zeros((ny, nx + 1), np.uint8), np.zeros((ny + 1, nx), np.uint8),
+                   np.full(shape, P.NODATA), np.zeros(shape, np.uint8),
+                   np.zeros(shape, np.uint8))
 
 
 class NumpyBackend:
@@ -211,79 +216,56 @@ def simulate(deck, solver, backend="auto", theta=None, threads=None, log=None,
         "backend": be.name,
         "threads": be.threads,
     }
-    stats["lia_check"] = lia_check(grid, track, h0, sources)
+    stats["lia_check"] = lia_check(grid, track)
     return Result(stats, be.h, be.qx, be.qy, track, valid)
 
 
-def _source_ref_depth(grid, j, i, qmax):
-    """Reference depth of a point inflow: the larger of the Manning normal depth (steepest
-    downhill bed slope next to the source, at least P.S_MIN) and the critical depth."""
-    if qmax <= 0.0:
-        return 0.0
-    z, valid, dx = grid.z, grid.valid, grid.dx
-    ny, nx = z.shape
-    slope = 0.0
-    for dj, di in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-        jj, ii = j + dj, i + di
-        if 0 <= jj < ny and 0 <= ii < nx and valid[jj, ii]:
-            slope = max(slope, (z[j, i] - z[jj, ii]) / dx)
-    slope = max(slope, P.S_MIN)
-    hn = (qmax * float(grid.n[j, i]) / np.sqrt(slope)) ** 0.6
-    hc = (qmax * qmax / P.G) ** (1.0 / 3.0)
-    return max(hn, hc)
+def front_speeds(tfront, valid, dx):
+    """Local wetting-front speed of every cell wetted after t = 0 (arrival-time gradient).
 
-
-def front_speed(inittm, valid, dx):
-    """Fastest wetting-front speed from arrival times, over cells wetted after t = 0.
-
-    Taken over a two-cell baseline (2 dx / |t(i+1) - t(i-1)|, along rows and columns, all
-    three cells wetted after t = 0) so a front that steps one cell per time step does not
-    read faster than it is.
+    tfront is the first time each cell held more than H_DRY. A cell's speed is
+    dx / (t_cell - t_earliest), with t_earliest the earliest arrival among its four
+    neighbours that were wet before it (t = 0 counts). Cells with no such neighbour
+    are left out.
     """
-    ok = valid & (inittm > 0)
-    best = 0.0
-    for a, m in ((inittm, ok), (inittm.T, ok.T)):
-        if a.shape[1] < 3:
-            continue
-        good = m[:, :-2] & m[:, 1:-1] & m[:, 2:]
-        dt = np.abs(a[:, 2:] - a[:, :-2])
-        good &= dt > 0
-        if np.any(good):
-            best = max(best, float((2.0 * dx / dt[good]).max()))
-    return best
+    ny, nx = tfront.shape
+    big = np.inf
+    t = np.where(valid & (tfront >= 0), tfront, big)
+    pad = np.full((ny + 2, nx + 2), big)
+    pad[1:-1, 1:-1] = t
+    nb = np.minimum(np.minimum(pad[:-2, 1:-1], pad[2:, 1:-1]),
+                    np.minimum(pad[1:-1, :-2], pad[1:-1, 2:]))
+    sel = valid & (tfront > 0) & (nb < t)
+    return dx / (t[sel] - nb[sel])
 
 
-def lia_check(grid, track, h0, sources):
-    """Section 9 applicability diagnostics. Read-only: they never feed back into the step."""
+def lia_check(grid, track):
+    """Section 9b: [C19]'s applicability criteria. Read-only, never fed back into the step."""
     valid, dx = grid.valid, grid.dx
-    area = dx * dx
-    wetted = float(np.count_nonzero(valid & (track.hmax > P.H_DRY))) * area
-    fr_area = float(np.count_nonzero(valid & (track.frmax > P.FR_CHECK))) * area
-    h_ref = float(h0[valid].max()) if valid.any() else 0.0
-    for (j, i, st, sv) in sources:
-        h_ref = max(h_ref, _source_ref_depth(grid, j, i, float(np.max(sv)) if sv.size else 0.0))
-    v_front = front_speed(track.inittm, valid, dx)
-    ref_speed = 2.0 * np.sqrt(P.G * h_ref)
-    ratio = (v_front / ref_speed) if (ref_speed > 0 and v_front > 0) else None
+    v = front_speeds(track.tfront, valid, dx)
+    u_f = float(np.median(v)) if v.size else None
+    u_lim = float(np.sqrt(P.G * P.H_LIM / 2.0))
+    front_ok = True if u_f is None else bool(u_f <= u_lim)
+    rel = float(track.relhead[0])
     drops = int(np.count_nonzero(track.dropx)) + int(np.count_nonzero(track.dropy))
-    head = float(track.head[0])
+    receding = int(np.count_nonzero(track.recede & valid))
     reasons = []
-    if wetted > 0 and fr_area > P.FR_AREA_FRAC * wetted:
-        reasons.append(f"Fr > {P.FR_CHECK} on {100.0 * fr_area / wetted:.1f}% of the wetted area")
-    if head > P.HEAD_RISE_MAX:
-        reasons.append(f"total head rose {head:.3f} m along the flow")
-    # drop_faces is reported but does not set the verdict: on a coarse grid every face of a
-    # steep smooth slope steps more than a shallow flow depth, which is not the bed
-    # discontinuity the drop limit is about.
+    if not front_ok:
+        reasons.append(f"median wetting-front speed {u_f:.3f} m/s > {u_lim:.3f} m/s "
+                       f"(front shock {2.0 * u_f * u_f / P.G:.3f} m > {P.H_LIM} m) [C19 Sec. 7.1]")
+    if rel > P.REL_HEAD_MAX:
+        reasons.append(f"spurious relative head change {rel:.3f} > {P.REL_HEAD_MAX} "
+                       f"[C19 Sec. 7.2, Eq. 60]")
     return {
-        "max_face_froude": float(track.frmax[valid].max()) if valid.any() else 0.0,
-        "wet_area_fr_gt_0_5_m2": fr_area,
-        "wetted_area_m2": wetted,
-        "front_speed_mps": v_front,
-        "front_ref_depth_m": float(h_ref),
-        "front_speed_ratio": None if ratio is None else float(ratio),
-        "head_rise_m": head,
+        "front_speed_mps": u_f,
+        "front_shock_height_m": None if u_f is None else 2.0 * u_f * u_f / P.G,
+        "front_speed_limit_mps": u_lim,
+        "front_cells": int(v.size),
+        "front_ok": front_ok,
+        "rel_head_change": rel,
         "drop_faces": drops,
+        "receding_cells": receding,
+        "max_face_froude": float(track.frmax[valid].max()) if valid.any() else 0.0,
         "verdict": "use SWE (FV1) for this case" if reasons else "ok",
         "reasons": reasons,
     }

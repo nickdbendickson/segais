@@ -27,6 +27,9 @@ struct Config {
     int32_t free_n, free_s, free_e, free_w;
     int32_t cbrt_iters;
     double dx, theta, g, h_dry, h_max, h_vel, h_ramp, fr_low, fr_high, conv_cap;
+    // section 9 thresholds, mirrored from params.H_CHECK and params.DROP_RATIO
+    // (cpu.py fills them from params, so the two builds cannot disagree)
+    double h_check, drop_ratio;
 };
 
 }  // extern "C"
@@ -117,6 +120,19 @@ inline double spd(double q, double hf, double h_vel) {
 
 inline double froude(double q, double hf, double h_vel, double g) {
     return hf > h_vel ? (std::fabs(q) / hf) / std::sqrt(g * hf) : 0.0;
+}
+
+// [C19] Sec. 7.2 for one face with flow from cell 1 to cell 2. Flags a bed drop
+// z1 - z2 > drop_ratio*h1 and returns |dH/h1| = F1^2/2 (beta^2 - 2 beta)/(1 - beta)^2
+// (Eq. 60), beta = (z2 - z1)/h1, or 0 when h1 <= h_check or beta >= 1.
+inline double face_check(const Config& c, double h1, double z1, double z2, double u1,
+                         uint8_t* drop) {
+    if (!(h1 > c.h_check)) return 0.0;
+    if (z1 - z2 > c.drop_ratio * h1) *drop = 1;
+    const double beta = (z2 - z1) / h1;
+    if (!(beta < 1.0)) return 0.0;
+    const double f2 = u1 * u1 / (c.g * h1);
+    return std::fabs(f2 / 2.0 * (beta * beta - 2.0 * beta) / ((1.0 - beta) * (1.0 - beta)));
 }
 
 }  // namespace
@@ -345,20 +361,18 @@ double core_step(const Config* cp, double dt,
 }
 
 // Update max depth / speed / arrival rasters and the section-9 diagnostics at time t;
-// return max(sqrt(g h) + |u|) over wet cells (0 when none is wet).
-// Work: Hc (ny*nx, total head), rowmax (ny), rowrise (ny).
-// Section 9 diagnostics look only at water deeper than this (m). Must equal params.H_CHECK.
-static const double H_CHECK = 0.1;
-
+// return max(sqrt(g h) + |u|) over wet cells (0 when none is wet). The diagnostics are
+// read-only. Work: Ux, Uy (ny*nx, the cell's speed normal to x / y faces), rowmax, rowrel (ny).
 double core_observe(const Config* cp, double t, double arr_depth,
                     const double* z, const uint8_t* valid, const double* h,
                     const double* qx, const double* qy,
                     double* hmax, double* vmaxa, double* inittm, double* maxtm,
-                    double* frmax, double* head, uint8_t* dropx, uint8_t* dropy,
-                    double* Hc, double* rowmax, double* rowrise) {
+                    double* frmax, double* relhead, uint8_t* dropx, uint8_t* dropy,
+                    double* tfront, uint8_t* deep, uint8_t* recede,
+                    double* Ux, double* Uy, double* rowmax, double* rowrel) {
     const Config& c = *cp;
     const int ny = c.ny, nx = c.nx, nx1 = nx + 1;
-    const double g = c.g, hv = c.h_vel;
+    const double g = c.g, hv = c.h_vel, hck = c.h_check;
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < ny; ++j) {
         double rm = 0.0;
@@ -377,14 +391,18 @@ double core_observe(const Config* cp, double t, double arr_depth,
             const double ucx = vmax(uW, uE), ucy = vmax(uN, uS);
             const double um = vmax(ucx, ucy);
             const double vel = std::sqrt(ucx * ucx + ucy * ucy);
-            Hc[cc] = (z[cc] + h[cc]) + vel * vel / (2.0 * g);
+            Ux[cc] = ucx;
+            Uy[cc] = ucy;
             if (!valid[cc]) continue;
             if (vel > vmaxa[cc]) vmaxa[cc] = vel;
             if (h[cc] > hmax[cc]) { hmax[cc] = h[cc]; maxtm[cc] = t; }
             if (inittm[cc] < 0 && h[cc] > arr_depth) inittm[cc] = t;
             const double frc = vmax(vmax(froude(qW, hW, hv, g), froude(qE, hE, hv, g)),
                                     vmax(froude(qN, hN, hv, g), froude(qS, hS, hv, g)));
-            if (h[cc] > H_CHECK && frc > frmax[cc]) frmax[cc] = frc;
+            if (h[cc] > hck && frc > frmax[cc]) frmax[cc] = frc;
+            if (tfront[cc] < 0 && h[cc] > c.h_dry) tfront[cc] = t;
+            if (h[cc] > hck) deep[cc] = 1;
+            if (deep[cc] && h[cc] < c.h_dry) recede[cc] = 1;
             if (h[cc] > c.h_dry) {
                 const double s = std::sqrt(g * h[cc]) + um;
                 if (s > rm) rm = s;
@@ -392,37 +410,35 @@ double core_observe(const Config* cp, double t, double arr_depth,
         }
         rowmax[j] = rm;
     }
-    // head rise and bed-drop flags on interior faces (rows of x faces, rows of y faces)
+    // [C19] Sec. 7.2 on interior faces with flow: relative head change (Eq. 60) and bed drops
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < ny; ++j) {
         double rr = 0.0;
         for (int k = 1; k < nx; ++k) {
-            const double q = qx[j * nx1 + k];
+            const int fi = j * nx1 + k;
+            const double q = qx[fi];
             if (q == 0) continue;
             const int L = j * nx + k - 1, R = L + 1;
-            const double hup = q > 0 ? h[L] : h[R];
-            if (!(hup > H_CHECK)) continue;
-            const double r = q > 0 ? Hc[R] - Hc[L] : Hc[L] - Hc[R];
+            const int c1 = q > 0 ? L : R, c2 = q > 0 ? R : L;
+            const double r = face_check(c, h[c1], z[c1], z[c2], Ux[c1], &dropx[fi]);
             if (r > rr) rr = r;
-            if (std::fabs(z[L] - z[R]) > hup) dropx[j * nx1 + k] = 1;
         }
         if (j >= 1) {
             for (int i = 0; i < nx; ++i) {
-                const double q = qy[j * nx + i];
+                const int fi = j * nx + i;
+                const double q = qy[fi];
                 if (q == 0) continue;
                 const int L = (j - 1) * nx + i, R = j * nx + i;
-                const double hup = q > 0 ? h[L] : h[R];
-                if (!(hup > H_CHECK)) continue;
-                const double r = q > 0 ? Hc[R] - Hc[L] : Hc[L] - Hc[R];
+                const int c1 = q > 0 ? L : R, c2 = q > 0 ? R : L;
+                const double r = face_check(c, h[c1], z[c1], z[c2], Uy[c1], &dropy[fi]);
                 if (r > rr) rr = r;
-                if (std::fabs(z[L] - z[R]) > hup) dropy[j * nx + i] = 1;
             }
         }
-        rowrise[j] = rr;
+        rowrel[j] = rr;
     }
-    double rise = 0.0;
-    for (int j = 0; j < ny; ++j) if (rowrise[j] > rise) rise = rowrise[j];
-    if (rise > head[0]) head[0] = rise;
+    double rel = 0.0;
+    for (int j = 0; j < ny; ++j) if (rowrel[j] > rel) rel = rowrel[j];
+    if (rel > relhead[0]) relhead[0] = rel;
     double m = 0.0;
     for (int j = 0; j < ny; ++j) if (rowmax[j] > m) m = rowmax[j];
     return m;

@@ -15,7 +15,7 @@ The y faces call the same routines with transposed views.
 """
 import numpy as np
 
-from .params import (H_CHECK, CBRT_ITERS, CONV_CAP, FR_HIGH, FR_LOW, G, H_DRY, H_MAX, H_RAMP, H_VEL,
+from .params import (DROP_RATIO, H_CHECK, CBRT_ITERS, CONV_CAP, FR_HIGH, FR_LOW, G, H_DRY, H_MAX, H_RAMP, H_VEL,
                      RAMP_DEPTH, RAMP_FROUDE, RAMP_NONE, THETA_ADAPTIVE)
 
 
@@ -274,13 +274,27 @@ def face_speeds(h, eta, z, valid, qx, qy):
     return ux, uy, frx, fry
 
 
-def _face_diag(q, hL, hR, zL, zR, HL, HR):
-    """Head rise in the flow direction and bed-drop flag on interior faces (section 9)."""
-    hup = np.where(q > 0, hL, hR)
-    flow = (q != 0) & (hup > H_CHECK)       # thin films are left out: they trip every check
-    rise = np.where(flow, np.where(q > 0, HR - HL, HL - HR), 0.0)
-    drop = flow & (np.abs(zL - zR) > hup)
-    return (float(rise.max()) if rise.size else 0.0), drop
+def _face_diag(q, hL, hR, zL, zR, uL, uR):
+    """[C19] Sec. 7.2 checks on interior faces with flow, upstream depth h1 > H_CHECK.
+
+    Returns (max |dH/h1| (Eq. 60) over faces with beta < 1, bed-drop flags z1 - z2 > 1.56 h1).
+    Cell 1 is upstream by the sign of q; u1 is cell 1's speed normal to the face.
+    """
+    pos = q > 0
+    h1 = np.where(pos, hL, hR)
+    flow = (q != 0) & (h1 > H_CHECK)
+    h1s = np.where(flow, h1, 1.0)
+    z1 = np.where(pos, zL, zR)
+    z2 = np.where(pos, zR, zL)
+    u1 = np.where(pos, uL, uR)
+    beta = (z2 - z1) / h1s
+    ok = flow & (beta < 1.0)
+    bs = np.where(ok, beta, 0.0)
+    f2 = u1 * u1 / (G * h1s)
+    rel = np.abs(f2 / 2.0 * (bs * bs - 2.0 * bs) / ((1.0 - bs) * (1.0 - bs)))
+    rel = np.where(ok, rel, 0.0)
+    drop = flow & (z1 - z2 > DROP_RATIO * h1s)
+    return (float(rel.max()) if rel.size else 0.0), drop
 
 
 def observe(grid, h, qx, qy, t, track):
@@ -303,15 +317,20 @@ def observe(grid, h, qx, qy, t, track):
     arr = valid & (track.inittm < 0) & (h > track.arr_depth)
     track.inittm[...] = np.where(arr, t, track.inittm)
 
-    # section 9 diagnostics
+    # section 9 diagnostics (read-only)
     frc = vmax(vmax(frx[:, :-1], frx[:, 1:]), vmax(fry[:-1, :], fry[1:, :]))
     track.frmax[...] = np.where(valid & (h > H_CHECK) & (frc > track.frmax), frc, track.frmax)
-    H = eta + vel * vel / (2.0 * G)
-    rx, dx_ = _face_diag(qx[:, 1:-1], h[:, :-1], h[:, 1:], z[:, :-1], z[:, 1:], H[:, :-1], H[:, 1:])
-    ry, dy_ = _face_diag(qy[1:-1, :], h[:-1, :], h[1:, :], z[:-1, :], z[1:, :], H[:-1, :], H[1:, :])
-    rise = rx if rx >= ry else ry
-    if rise > track.head[0]:
-        track.head[0] = rise
+    fr_ = valid & (track.tfront < 0) & (h > H_DRY)
+    track.tfront[...] = np.where(fr_, t, track.tfront)
+    track.deep |= valid & (h > H_CHECK)
+    track.recede |= valid & (track.deep != 0) & (h < H_DRY)
+    rx, dx_ = _face_diag(qx[:, 1:-1], h[:, :-1], h[:, 1:], z[:, :-1], z[:, 1:],
+                         ucx[:, :-1], ucx[:, 1:])
+    ry, dy_ = _face_diag(qy[1:-1, :], h[:-1, :], h[1:, :], z[:-1, :], z[1:, :],
+                         ucy[:-1, :], ucy[1:, :])
+    rel = rx if rx >= ry else ry
+    if rel > track.relhead[0]:
+        track.relhead[0] = rel
     track.dropx[:, 1:-1] |= dx_
     track.dropy[1:-1, :] |= dy_
 

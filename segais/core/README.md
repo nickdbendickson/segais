@@ -65,11 +65,39 @@ ghost surface `eta_cell - |eta_cell - eta_inner|`, hf = h_cell, theta = 1, no co
 is forced outward. Point sources add `q(t)*dx*dt` after continuity (linear interpolation at the
 step start, held outside the series). A negative source cannot remove more than the cell holds.
 
-**Applicability diagnostics** (`stats["lia_check"]`, after Cozzolino et al. 2019 [C19]). They
-read the state after each step and never feed back into it: `max_face_froude`,
-`wet_area_fr_gt_0_5_m2`, `front_speed_ratio`, `head_rise_m`, `drop_faces` and a `verdict`
-("ok" or "use SWE (FV1) for this case") with its `reasons`. They are proxies, to be replaced
-by the paper's own criteria.
+**Applicability criteria** (`stats["lia_check"]`, section 9b, from Cozzolino et al. 2019
+[C19], arXiv 1904.12564). [C19] solves the Riemann problem of the local-inertia model (no
+advection term) exactly. It finds that the model cannot dry a wet bed, that some initial
+states have no solution, that a front cannot pass a large enough bed drop, and that
+mechanical energy is not conserved. Its conclusion is that the full shallow-water equations
+should be preferred in most practical cases, and it calls its own limits "discouragingly
+severe". The checks below read the state after each step and never feed back into it:
+
+- **Wetting front** (Sec. 7.1, Eqs. 19-20). A local-inertia wetting front is a shock with
+  `u_F = sqrt(g*h_F/2)`, so the front-shock height is `h_F = 2*u_F^2/g`. The front is accepted
+  only if `u_F <= u_lim = sqrt(g*h_lim/2)`, with `h_lim = 0.02 m` (`u_lim` = 0.313 m/s).
+  `u_F` is the median local front speed over the cells wetted after t = 0. Reported as
+  `front_speed_mps`, `front_shock_height_m`, `front_speed_limit_mps`, `front_cells` and
+  `front_ok`.
+- **Spurious head change** (Sec. 7.2, Eq. 60). Across a face with flow from cell 1
+  (upstream) to cell 2: `dH/h1 = F1^2/2 * (beta^2 - 2*beta)/(1 - beta)^2`, where
+  `beta = (z2 - z1)/h1` and `F1 = |u1|/sqrt(g*h1)`. `rel_head_change` is the maximum of
+  `|dH/h1|` over faces with `h1 > H_CHECK` (0.1 m) and over time. Faces with `beta >= 1`
+  are skipped. The case is accepted only if `rel_head_change <= 0.05`.
+- **Bed drop** (Sec. 7.2, from Eq. 44 with `F = F_w`). No solution exists when
+  `z1 - z2 > 1.56*h1`. `drop_faces` counts the faces where this held at some time with
+  `h1 > H_CHECK`. It is report-only, because a gridded bed makes every face a step.
+- **Receding fronts** (Secs. 3 and 8). The model cannot dry a wet bed. `receding_cells`
+  counts the cells that went from `h > H_CHECK` to `h < H_DRY`. It is report-only.
+- `max_face_froude` (information only) is the largest face Froude number in cells deeper
+  than `H_CHECK`.
+- `verdict` is "ok" only if `front_ok` and `rel_head_change <= 0.05`. Otherwise it is
+  "use SWE (FV1) for this case", with `reasons`.
+
+The thresholds live in `params.py` (`H_CHECK`, `H_LIM`, `REL_HEAD_MAX`, `DROP_RATIO`).
+`cpu.cpp` receives `H_CHECK` and `DROP_RATIO` through `Config`, so the two builds cannot
+disagree. The arrays behind the checks are computed identically in both builds, so
+`lia_check` is bit-identical too.
 
 ### References
 
@@ -156,24 +184,19 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
     "numpy" or "cpu".
 12. **No-data input.** No-data cells get `z = 0` and `n = 0` internally (never read through a
     face), and any start depth there is dropped.
-13. **Diagnostics (section 9).**
-    - A cell's Froude number is the largest over its four faces (faces with hf > 1 cm).
-    - `head_rise_m` uses `H = eta + |u|^2/(2g)` with the cell speed of `.maxVc`, on interior
-      faces with `q != 0`, upstream by the sign of q.
-    - `drop_faces` counts distinct interior faces flagged at any time with `q != 0` and
-      `|z_L - z_R|` > upstream cell depth.
-    - The front speed is taken over a two-cell baseline, `2dx/|t(i+1) - t(i-1)|`, with all three
-      cells wetted after t = 0, to damp the one-cell-per-step quantisation.
-    - `h_ref` is the larger of the max start depth and, per source, max(Manning normal depth on
-      the steepest bed slope next to it (floored at 1e-4), critical depth) at the source's peak q.
-    - "Wetted area" is the cells whose max depth exceeded 1 mm.
-    - `front_speed_ratio` is `null` when no cell was wetted after t = 0.
-    - Integration change: the Froude, head-rise and drop checks only look at water deeper than
-      `H_CHECK` = 0.1 m (`params.H_CHECK`, mirrored in `cpu.cpp`). Thin films just over 1 cm
-      otherwise put Fr > 0.5 on 76–95 % of any bumpy-bed run.
-    - `drop_faces` is reported but does not set the verdict. On a coarse grid every face of a
-      steep smooth slope steps more than a shallow flow depth, which is not the bed
-      discontinuity [C19]'s limit is about (1,500+ faces on a 4 % slope at 10 m).
+13. **Applicability criteria (section 9b).**
+    - **Front speed.** A cell's local front speed is `dx / (t_cell - t_earliest)`.
+      `t_cell` is the first time the cell held more than `H_DRY` (tracked separately from
+      `.inittm`, so a deck's `inittm_depth` does not change it). `t_earliest` is the earliest
+      such time among its four neighbours that were wet before it (t = 0 counts). This is the
+      arrival-time gradient along its steepest direction. With no cell wetted after t = 0
+      there is no front: `front_speed_mps` is `null` and `front_ok` is true.
+    - **`u1` in Eq. 60** is cell 1's speed normal to the face: the faster of its two x faces
+      for an x face, and likewise in y (the face-speed rule of `.maxVc`). Only interior
+      faces with `q != 0` are checked, with upstream chosen by the sign of q.
+    - **`drop_faces`** counts distinct faces flagged at any time.
+    - **`receding_cells`** counts cells that, at some sample after holding `h > H_CHECK`,
+      held `h < H_DRY`.
 
 ## Known limits (from the tests)
 
@@ -184,6 +207,8 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
   Less convection keeps Fr low.
 - A FREE edge does not drain a flat lake at rest (the ghost slope is zero). It needs a bed or surface
   slope toward the edge.
-- `front_speed_ratio` is the fastest front speed, so an early transient sets it. Read it alongside
-  the Ritter lag (40–69 % behind the exact front at 40 s).
-- On steep (>3 %) supercritical releases ACC/COC are unstable and the verdict says so: use FV1.
+- [C19]'s criteria do not flag a wet-bed dam break on a flat bed (Stoker case: no wetting front,
+  `beta = 0` on every face, verdict "ok"), even though the depth error there is 2-15 %.
+- The Ritter dry-bed front lags the exact front by 40-69 % at 40 s. The verdict rejects it
+  (median front speed 2.0-4.0 m/s against u_lim = 0.31 m/s).
+- On steep (>3 %) supercritical releases ACC/COC are unstable: use FV1.
