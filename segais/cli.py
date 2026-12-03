@@ -8,6 +8,8 @@ import argparse
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 from .loaders.par import load_par
 from .loaders.toml import load_toml
 
@@ -47,7 +49,6 @@ def _run_nit_ref(deck, dt: float | None = None):
     ny, nx = eta.shape
     qx = np.zeros((ny, nx + 1))
     qy = np.zeros((ny + 1, nx))
-    import numpy as np
     dt = dt or min(deck.initial_tstep, 1.0)
     t = 0.0
     steps = 0
