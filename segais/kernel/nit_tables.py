@@ -10,6 +10,8 @@ Volume:
 Wetted face area:
     A = sum max(η_face - z_max_k, 0) * dx_sub
 where z_max_k is the higher of the two neighboring sub-cell beds along the interface.
+
+Fine DEM blocks are retained so path-tracing connectivity can be applied.
 """
 from __future__ import annotations
 
@@ -19,7 +21,8 @@ import numpy as np
 def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
     """Build tables from a fine DEM.
 
-    Returns a dict with volume tables (s, asub) and face z_max arrays.
+    Returns a dict with volume tables (s, asub), face z_max arrays,
+    and the fine DEM blocks (dem_blocks) for path tracing.
     """
     nyf, nxf = dem_fine.shape
     if nyf % r or nxf % r:
@@ -32,6 +35,9 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
     dem = dem_fine[:nyc * r, :nxc * r].reshape(nyc, r, nxc, r)
     s = np.sort(dem.reshape(nyc, nxc, r * r), axis=-1)
     zbed = s[..., 0].copy()
+
+    # Fine DEM blocks for path tracing: (nyc, nxc, r, r)
+    dem_blocks = dem.transpose(0, 2, 1, 3).copy()
 
     # Common-edge face beds: higher of the two neighboring sub-edges
     faces_x = np.zeros((nyc, nxc + 1, r))
@@ -64,6 +70,7 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
         "nx": nxc,
         "faces_x": faces_x,
         "faces_y": faces_y,
+        "dem_blocks": dem_blocks,
     }
 
 
