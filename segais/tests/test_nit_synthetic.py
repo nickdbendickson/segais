@@ -12,11 +12,27 @@ def test_volume_channel_roundtrip():
 
     eta = 9.0
     V = cell_volume_ij(eta, 0, 0, tables)
-    # One sub-cell of depth 1 m → 1 m³
-    assert abs(V - 1.0) < 1e-8
+    # The channel is two fine pixels long inside cell (0, 0): 2 x 1 m2 x 1 m.
+    assert abs(V - 2.0) < 1e-8
+    # The neighbour to the east holds none of it.
+    assert cell_volume_ij(eta, 0, 1, tables) == 0.0
 
     eta_back = invert_eta_ij(V, 0, 0, tables)
     assert abs(eta_back - eta) < 1e-4
+
+
+def test_volume_table_holds_each_cells_own_pixels():
+    # Every coarse cell's table is the sorted r x r block under it, not a
+    # run of pixels along the fine row.
+    rng = np.random.default_rng(3)
+    r, nyc, nxc = 3, 4, 5
+    dem = rng.uniform(0.0, 5.0, (nyc * r, nxc * r))
+    tables = build_tables(dem, r=r, dx_fine=2.0)
+    for j in range(nyc):
+        for i in range(nxc):
+            block = dem[j * r:(j + 1) * r, i * r:(i + 1) * r]
+            assert np.array_equal(tables["s"][j, i], np.sort(block.ravel()))
+            assert tables["zbed"][j, i] == block.min()
 
 
 def test_face_higher_sill():

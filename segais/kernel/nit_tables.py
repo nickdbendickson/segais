@@ -31,13 +31,17 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
     asub = float(dx_fine * dx_fine)
     dx = float(dx_fine * r)
 
-    # sorted sub-elevations per coarse cell (low to high)
+    # dem[j, srow, i, scol]: the fine pixel at sub-row srow, sub-column scol of coarse cell (j, i)
     dem = dem_fine[:nyc * r, :nxc * r].reshape(nyc, r, nxc, r)
-    s = np.sort(dem.reshape(nyc, nxc, r * r), axis=-1)
-    zbed = s[..., 0].copy()
 
-    # Fine DEM blocks for path tracing: (nyc, nxc, r, r)
+    # Fine DEM blocks, one (r, r) block per coarse cell: (nyc, nxc, r, r)
     dem_blocks = dem.transpose(0, 2, 1, 3).copy()
+
+    # sorted sub-elevations per coarse cell (low to high). The blocks must be gathered
+    # first: flattening dem directly gave each cell the first r*r pixels along the fine
+    # row instead of its own r x r block.
+    s = np.sort(dem_blocks.reshape(nyc, nxc, r * r), axis=-1)
+    zbed = s[..., 0].copy()
 
     # Common-edge face beds: higher of the two neighboring sub-edges
     faces_x = np.zeros((nyc, nxc + 1, r))
