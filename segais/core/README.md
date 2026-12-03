@@ -94,8 +94,8 @@ severe". The checks below read the state after each step and never feed back int
 - **Supercritical faces** (Sec. 7.2). The model has no supercritical regime, and Eq. 60
   says nothing there. `supercritical_faces_pct` is the share of checked faces where
   `F1 >= 1` held at some time. The case is accepted only if it is at most 5 %
-  (`SUPERCRITICAL_PCT_MAX`). Without this a lab dam break on a wet bed, where the base
-  solver is 0.27 m off a shallow-water reference, passed the other two tests.
+  (`SUPERCRITICAL_PCT_MAX`). It judges the computed flow, so it cannot see a supercritical
+  state the solver failed to reach (see Known limits).
 - **Bed drop** (Sec. 7.2, from Eq. 44 with `F = F_w`). No solution exists when
   `z1 - z2 > 1.56*h1`. `drop_faces` counts the faces where this held at some time with
   `h1 > H_CHECK`. It is report-only, because a gridded bed makes every face a step.
@@ -225,6 +225,8 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
   wetting front, `beta = 0` on every face), even though the depth error there is 2-15 %. The exact
   middle state is supercritical (Fr 1.18), but ACC, COA, COH and HYB settle on a subcritical one, so
   under 2 % of their faces count as supercritical. COC reaches it (31 % of faces) and is flagged.
+  The same holds at lab scale: on a 0.4 m dam break over a 0.02 m wet bed, ACC is 0.27 m off a
+  shallow-water reference and passes (1.1 % of faces supercritical), while HYB is flagged (7.0 %).
 - The Ritter dry-bed front lags the exact front by 40-69 % at 40 s. The verdict rejects it
   (median front speed 2.0-4.0 m/s against u_lim = 0.31 m/s).
 - On steep (>3 %) supercritical releases ACC/COC are unstable: use FV1.
