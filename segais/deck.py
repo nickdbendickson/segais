@@ -1,0 +1,51 @@
+"""Unified deck object consumed by the compiled hybrid kernel."""
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+
+@dataclass
+class Series:
+    """Time series for a point source (m2/s per unit width)."""
+    times: np.ndarray
+    values: np.ndarray
+
+
+@dataclass
+class Deck:
+    """Everything the hybrid kernel needs for one run.
+
+    Both the strict .par loader and the TOML loader produce this object.
+    """
+    z: np.ndarray                          # DEM (m), shape (ny, nx)
+    n: np.ndarray                          # Manning's n, same shape
+    dx: float                              # cell size (m)
+    xll: float = 0.0
+    yll: float = 0.0
+    nodata: float = -9999.0
+    valid: np.ndarray | None = None        # bool mask; None => all finite
+
+    sources: list[tuple[int, int, Series]] = field(default_factory=list)
+    free: set[str] = field(default_factory=set)   # {"N","S","E","W"}
+
+    sim_time: float = 0.0
+    initial_tstep: float = 10.0
+    cfl: float = 0.5
+    massint: float = 0.0
+    saveint: float = 0.0
+    arr_depth: float = 0.0                 # inittm_depth
+    physicalinflow: bool = False
+    fric2d: bool = True
+
+    dirroot: str = "results"
+    resroot: str = "run"
+
+    # optional start depth
+    h0: np.ndarray | None = None
+
+    def __post_init__(self):
+        if self.valid is None:
+            self.valid = np.isfinite(self.z)
+        if self.h0 is None:
+            self.h0 = np.zeros_like(self.z)
