@@ -27,20 +27,19 @@ static double cell_volume(const double* s, int nsub, double eta, double asub) {
     return v * asub;
 }
 
+// Exact inverse of cell_volume. With m sub-cells below the surface the volume is
+// asub * (m * eta - sum of their levels), so m is the number of sorted levels whose own
+// volume is below V. Same arithmetic, in the same order, as nit_tables.invert_eta.
 static double invert_eta(const double* s, int nsub, double V, double asub, double zlo) {
     if (V <= 0.0) return zlo;
-    double ztop = s[nsub - 1];
-    double Vtop = cell_volume(s, nsub, ztop, asub);
-    double cap = static_cast<double>(nsub) * asub;
-    if (V >= Vtop)
-        return ztop + (V - Vtop) / cap;
-    double lo = zlo, hi = ztop;
-    for (int it = 0; it < 24; ++it) {
-        double mid = 0.5 * (lo + hi);
-        double vm = cell_volume(s, nsub, mid, asub);
-        if (vm < V) lo = mid; else hi = mid;
+    int m = 1;
+    double c = s[0];
+    while (m < nsub) {
+        if (asub * (static_cast<double>(m) * s[m] - c) >= V) break;
+        c += s[m];
+        ++m;
     }
-    return 0.5 * (lo + hi);
+    return (V / asub + c) / static_cast<double>(m);
 }
 
 // Sum of sub-edge depths and of depth^(5/3) over one face; false if the face is dry.

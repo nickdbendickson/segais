@@ -5,7 +5,7 @@ The NIT subgrid reference solver and the shared build helper. The local-inertial
 
 | File | What it is |
 |---|---|
-| `nit_tables.py` | Exact Nithila-style volume and common-edge face-area tables (paper Eqs. 10–11). |
+| `nit_tables.py` | Exact Nithila-style volume and common-edge face-area tables (paper Eqs. 10–11), and the exact closed-form surface-from-volume inverse. |
 | `engine_nit_ref.py` | NumPy reference local-inertial step on the Nithila tables, plus no-data walls, FREE edges and the positivity limiter. |
 | `nit_connectivity.py` | Face depths: the per-sub-edge rule (default), the older higher-sill rule, and the 4-connected flood-fill trace (same result as per-sub-edge; kept as a cross-check). |
 | `cpu_kernels_nit.cpp`, `nit_backend.py` | OpenMP C++ build of the NIT step, bit-identical to the NumPy step for every face rule and friction. |

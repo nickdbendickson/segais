@@ -90,3 +90,18 @@ def test_compiled_rejects_unknown_rule():
         nit_step_cpu(eta, qx, qy, tables, 0.5, face_rule="path")
     with pytest.raises(ValueError):
         nit_step_cpu(eta, qx, qy, tables, 0.5, friction="sridharan")
+
+
+def test_exact_inversion_round_trip():
+    """eta from volume is exact: V(eta(V)) == V to round-off, below and above the top level."""
+    from segais.kernel.nit_tables import cell_volume, invert_eta, invert_eta_ij
+    tables, *_ = _random_state(seed=5)
+    rng = np.random.default_rng(1)
+    vtop = cell_volume(tables["s"][..., -1], tables)
+    for frac in (1e-6, 0.01, 0.3, 0.999, 1.0, 2.5):
+        V = vtop * frac * rng.uniform(0.9, 1.0, vtop.shape)
+        eta = invert_eta(V, tables)
+        assert np.allclose(cell_volume(eta, tables), V, rtol=1e-12, atol=1e-12)
+        for (j, i), v in np.ndenumerate(V):
+            assert invert_eta_ij(float(v), j, i, tables) == eta[j, i]
+    assert np.array_equal(invert_eta(np.zeros_like(vtop), tables), tables["zbed"])
