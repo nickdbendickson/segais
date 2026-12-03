@@ -7,6 +7,7 @@ DWR_Plugins branch `swe/hyb-compiled`, commit `8a5a2de5` (Boann 8.4.0),
 | File | What it is |
 |---|---|
 | `kernels_hyb.metal` | Single kernel source for the HYB scheme (one GPU thread per cell/face, row-wise time-step reduction). Metal path written but never compiled or run. |
+| `mf_shim.h` | Vendored Metal-to-C++ shim (from Boann 8.4.0) so the CPU build needs no Boann include path. |
 | `cpu_kernels_hyb.cpp` | CPU (C++) build of `kernels_hyb.metal`, compiled with the system C++ compiler at first use. |
 | `cpu_kernels_hyb_f32.cpp` | Float-precision wrapper around `cpu_kernels_hyb.cpp` that mirrors Metal's float arithmetic for testing. |
 | `hyb_backend.py` | Backend spec (`HYB_SPEC`) tying the kernel and CPU sources together and dispatching them. |
@@ -33,4 +34,9 @@ Example: `segais/examples/nit_fine_dem.toml` (r=2 channel).
 
 ## Standalone status
 
-`backends.py` and `deckio.py` are local adapters. Metal and full CPU compilation still require the original Boann loader (or a pre-built library). The NumPy reference paths for both solvers run without it.
+`backends.py` and `deckio.py` are local adapters. The HYB CPU build is self-contained:
+`mf_shim.h` is vendored next to `cpu_kernels_hyb.cpp`, and `cpu_backend.py` compiles
+the library on first use with `-I` pointing at this directory. No Boann tree is
+needed on the include path. The Metal path is still written but has not been
+compiled or run (macOS + `--backend metal`). The NumPy reference paths for both
+solvers run without a compiled library.

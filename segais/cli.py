@@ -89,9 +89,12 @@ def main(argv: list[str] | None = None) -> int:
                      help="hyb (default) or nit (Nithila subgrid reference)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: use 4-connected flood-fill for face area")
-    run.add_argument("--backend", default="numpy",
+    run.add_argument("--backend", default="auto",
                      choices=["numpy", "auto", "cpu", "metal"],
-                     help="numpy (reference) or cpu (compiled NIT / HYB)")
+                     help="auto (default): compiled CPU for HYB, falling back to the "
+                          "NumPy reference if the backend cannot build or load; "
+                          "numpy (reference); cpu (compiled; required to use the NIT "
+                          "CPU kernel); metal")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)
@@ -125,9 +128,9 @@ def main(argv: list[str] | None = None) -> int:
                 deck = load_toml(deck_path, overrides or None)
                 with tempfile.TemporaryDirectory() as td:
                     par_path = _toml_to_par(deck, Path(td))
-                    stats = run_par(str(par_path), backend=args.backend)
+                    stats = run_par(str(par_path), backend=args.backend, log=print)
             else:
-                stats = run_par(str(deck_path), backend=args.backend)
+                stats = run_par(str(deck_path), backend=args.backend, log=print)
 
         print(f"finished: {stats.get('steps', '?')} steps, "
               f"wall {stats.get('wall_s', 0):.1f} s, "

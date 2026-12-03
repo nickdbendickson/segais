@@ -105,9 +105,13 @@ def _pick_backend(backend, log):
         return hb.make_backend(which, log)
     try:
         return hb.make_backend("auto", log)
-    except be.BackendError as e:
+    except (be.BackendError, OSError) as e:
+        msg = ("HYB compiled kernels not available ({}); "
+               "running the NumPy reference.".format(e))
         if log:
-            log("HYB compiled kernels not available ({}); running the NumPy reference.".format(e))
+            log(msg)
+        else:
+            print(msg)
         return None
 
 

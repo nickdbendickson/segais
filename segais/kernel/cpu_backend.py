@@ -59,8 +59,10 @@ def build_hyb_cpu(spec: Spec, log=None) -> str:
     if getattr(spec, "extra_sources", ()):
         sources.extend(spec.extra_sources)
     metal = getattr(spec, "kernel_source", None) or getattr(spec, "metal_source", None)
+    here = os.path.dirname(os.path.abspath(spec.cpu_source))
+    shim = os.path.join(here, "mf_shim.h")
     blobs = []
-    for p in sources + ([metal] if metal else []):
+    for p in sources + ([metal] if metal else []) + ([shim] if os.path.isfile(shim) else []):
         if p and os.path.isfile(p):
             with open(p, "rb") as f:
                 blobs.append(f.read())
@@ -78,6 +80,7 @@ def build_hyb_cpu(spec: Spec, log=None) -> str:
     cmd = [
         cxx, "-shared", "-fPIC", "-O3", "-std=c++17",
         "-ffp-contract=off",
+        "-I", here,
     ] + cflags + [spec.cpu_source, "-o", cache] + lflags
     if log:
         log("compiling HYB CPU: " + " ".join(cmd))
@@ -126,3 +129,11 @@ class HybCpuBackend:
             *[a.ctypes.data_as(ctypes.c_void_p) for a in self.arrays.values()]
         )
         self.lib.mf_run_batch(ptrs, ctypes.byref(params), int(nsteps))
+
+    def close(self):
+        """Release library and buffer references. Safe to call more than once."""
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        self.lib = None
+        self.arrays = {}

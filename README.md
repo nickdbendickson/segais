@@ -17,4 +17,10 @@ segais run deck.par
 segais run example.toml --sim-time 86400 --cfl 0.4
 ```
 
-Drop the compiled hybrid kernel into `segais/kernel/` and call it from `cli.py`.
+HYB uses the compiled CPU backend by default (`--backend auto`). It falls back
+to the NumPy reference, with a message, if the kernel library cannot be built
+or loaded. `--backend numpy` forces the reference; `--backend cpu` requires
+the compiled build.
+
+The compiled hybrid kernel lives in `segais/kernel/` and is built on first use
+from this tree alone (including a vendored `mf_shim.h`).
