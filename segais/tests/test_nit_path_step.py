@@ -36,3 +36,32 @@ def test_path_open_flows():
 
     _, qx2, _ = nit_step(eta, qx, qy, tables, dt=1.0, path=True)
     assert float(qx2[0, 1]) > 0.0
+
+
+def test_path_y_ridge_blocks():
+    """A ridge on the shared north-south edge must stop y-discharge."""
+    r = 4
+    dem = np.zeros((2 * r, r))
+    dem[r - 1, :] = 20.0
+    dem[r, :] = 20.0
+    tables = build_tables(dem, r=r, dx_fine=1.0)
+    eta = np.array([[2.0], [1.0]])
+    qx = np.zeros((2, 2))
+    qy = np.zeros((3, 1))
+    _, _, qy2 = nit_step(eta, qx, qy, tables, dt=1.0, path=True)
+    assert abs(float(qy2[1, 0])) < 1e-9
+
+
+def test_path_discharge_scales_with_depth():
+    """Path-traced face area is a depth, so a deeper slope carries more discharge."""
+    r = 4
+    dem = np.zeros((r, 2 * r))
+    tables = build_tables(dem, r=r, dx_fine=1.0)
+    qs = []
+    for depth in (1.0, 4.0):
+        eta = np.array([[depth + 0.2, depth]])
+        qx = np.zeros((1, 3))
+        qy = np.zeros((2, 2))
+        _, qx2, _ = nit_step(eta, qx, qy, tables, dt=1.0, path=True)
+        qs.append(float(qx2[0, 1]))
+    assert qs[1] > qs[0] * 1.5

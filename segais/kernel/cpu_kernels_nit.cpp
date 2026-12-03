@@ -2,6 +2,9 @@
 // Matches engine_nit_ref.nit_step with path=False
 // and face_wetted_area_connected exactly.
 // OpenMP over rows on the momentum and continuity loops.
+//
+// Volume inversion is analytic above the highest sub-cell so a depth
+// greater than 1 m is not deleted.
 
 #include <algorithm>
 #include <cmath>
@@ -22,10 +25,14 @@ static double cell_volume(const double* s, int nsub, double eta, double asub) {
     return v * asub;
 }
 
-static double invert_eta(const double* s, int nsub, double V, double asub,
-                         double zlo, double zhi) {
+static double invert_eta(const double* s, int nsub, double V, double asub, double zlo) {
     if (V <= 0.0) return zlo;
-    double lo = zlo, hi = zhi;
+    double ztop = s[nsub - 1];
+    double Vtop = cell_volume(s, nsub, ztop, asub);
+    double cap = static_cast<double>(nsub) * asub;
+    if (V >= Vtop)
+        return ztop + (V - Vtop) / cap;
+    double lo = zlo, hi = ztop;
     for (int it = 0; it < 24; ++it) {
         double mid = 0.5 * (lo + hi);
         double vm = cell_volume(s, nsub, mid, asub);
@@ -55,9 +62,10 @@ extern "C" {
 int nit_step_cpu(double* eta, double* qx, double* qy,
                  const double* s_sorted,
                  const double* faces_x, const double* faces_y,
+                 const double* n_cell,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
-                 double dt, double n) {
+                 double dt) {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -71,7 +79,8 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double h = a / dx;
             double slope = (eta[j * nx + i + 1] - eta[j * nx + i]) / dx;
             double q = qx[j * (nx + 1) + i + 1];
-            double denom = 1.0 + G * dt * n * n * std::fabs(q)
+            double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
+            double denom = 1.0 + G * dt * nf * nf * std::fabs(q)
                            / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
             qx[j * (nx + 1) + i + 1] = (q - dt * G * h * slope) / denom;
         }
@@ -89,7 +98,8 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double h = a / dx;
             double slope = (eta[(j + 1) * nx + i] - eta[j * nx + i]) / dx;
             double q = qy[(j + 1) * nx + i];
-            double denom = 1.0 + G * dt * n * n * std::fabs(q)
+            double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
+            double denom = 1.0 + G * dt * nf * nf * std::fabs(q)
                            / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
             qy[(j + 1) * nx + i] = (q - dt * G * h * slope) / denom;
         }
@@ -107,9 +117,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             const double* s = s_sorted + ((j * nx + i) * nsub);
             double V_old = cell_volume(s, nsub, eta[j * nx + i], asub);
             double V_new = std::max(V_old + dV, 0.0);
-            double zlo = s[0];
-            double zhi = s[nsub - 1] + 1.0;
-            eta[j * nx + i] = invert_eta(s, nsub, V_new, asub, zlo, zhi);
+            eta[j * nx + i] = invert_eta(s, nsub, V_new, asub, s[0]);
         }
     }
     return 0;

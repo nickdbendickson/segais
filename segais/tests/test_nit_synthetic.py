@@ -49,3 +49,42 @@ def test_mass_conservation_step():
     V1 = float(np.sum(cell_volume(eta2, tables)))
     # Closed domain, no sources — volume should be conserved to invert tolerance
     assert abs(V1 - V0) < 1e-4
+
+
+def test_deep_lake_not_clipped():
+    """A flat lake deeper than 1 m must keep its volume on a closed step."""
+    from segais.kernel.engine_nit_ref import nit_step
+    from segais.kernel.nit_tables import cell_volume
+
+    tables = build_tables(np.zeros((2, 2)), r=1, dx_fine=1.0)
+    eta = np.full((2, 2), 5.0)
+    V0 = float(np.sum(cell_volume(eta, tables)))
+    eta2, _, _ = nit_step(eta, np.zeros((2, 3)), np.zeros((3, 2)), tables, dt=0.5)
+    V1 = float(np.sum(cell_volume(eta2, tables)))
+    assert abs(V1 - V0) < 1e-6
+    assert abs(float(eta2.max()) - 5.0) < 1e-6
+
+
+def test_source_volume_and_roughness():
+    """A point source adds q*dt*dx, and a larger Manning n reduces discharge."""
+    from segais.deck import Series
+    from segais.kernel.engine_nit_ref import nit_step, add_source_volume
+    from segais.kernel.nit_tables import cell_volume
+
+    tables = build_tables(np.zeros((1, 1)), r=1, dx_fine=1.0)
+    eta = np.zeros((1, 1))
+    src = [(0, 0, Series(np.array([0.0, 10.0]), np.array([2.0, 2.0])))]
+    added = add_source_volume(eta, tables, src, t=0.0, dt=1.0)
+    assert abs(added - 2.0) < 1e-8
+    assert abs(float(np.sum(cell_volume(eta, tables))) - 2.0) < 1e-6
+
+    slope = build_tables(np.zeros((1, 2)), r=1, dx_fine=10.0)
+    eta_s = np.array([[1.2, 1.0]])
+    def q_at(n):
+        e = eta_s.copy()
+        qx = np.zeros((1, 3))
+        qy = np.zeros((2, 2))
+        for _ in range(15):
+            e, qx, qy = nit_step(e, qx, qy, slope, dt=1.0, n=n)
+        return abs(float(qx[0, 1]))
+    assert q_at(0.15) < q_at(0.01)

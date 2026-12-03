@@ -27,16 +27,18 @@ def test_closed_lake_conservation():
 
 
 def test_tilted_bed_direction():
-    """Water on a tilted bed should move downslope."""
+    """Uniform depth on a bed that rises in +x must flow toward -x.
+
+    A flat free surface is already at rest, so the surface has to follow the bed.
+    """
     dem_fine = np.zeros((8, 8))
     for i in range(8):
         dem_fine[:, i] = i * 0.1
     tables = build_tables(dem_fine, r=2, dx_fine=1.0)
 
-    eta = np.full((4, 4), 1.0)
+    eta = tables["zbed"] + 0.5
     qx = np.zeros((4, 5))
     qy = np.zeros((5, 4))
 
     eta2, qx2, _ = nit_step(eta, qx, qy, tables, dt=1.0)
-    # Net discharge should be positive (downslope, +x)
-    assert float(qx2[:, 1:-1].sum()) > 0.0
+    assert float(qx2[:, 1:-1].sum()) < 0.0

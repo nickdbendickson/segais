@@ -17,6 +17,43 @@ from .nit_connectivity import face_wetted_area_connected, face_wetted_area_trace
 G = 9.81
 
 
+def _face_n(n, j, i, j2, i2):
+    """Scalar Manning n, or the mean of the two coarse cells at a face."""
+    if np.ndim(n) == 0:
+        return float(n)
+    return 0.5 * (float(n[j, i]) + float(n[j2, i2]))
+
+
+def add_source_volume(eta, tables, sources, t, dt):
+    """Add point-source volume. q is m²/s per unit width, as in the HYB deck.
+
+    Volume added is q * dt * dx (the same conversion HYB uses). A negative
+    ordinate cannot extract more than the water still in the cell.
+    Returns the net volume added (m³).
+    """
+    dx = float(tables["dx"])
+    ny, nx = eta.shape
+    added = 0.0
+    for j, i, series in sources:
+        if not (0 <= j < ny and 0 <= i < nx):
+            raise ValueError(f"source cell ({j}, {i}) is outside the grid")
+        if hasattr(series, "times"):
+            ts = np.asarray(series.times, float)
+            vals = np.asarray(series.values, float)
+        else:
+            ts, vals = series
+            ts = np.asarray(ts, float)
+            vals = np.asarray(vals, float)
+        q = float(np.interp(t + 0.5 * dt, ts, vals)) if ts.size else 0.0
+        dV = q * dt * dx
+        V = cell_volume_ij(float(eta[j, i]), j, i, tables)
+        if V + dV < 0.0:
+            dV = -V
+        eta[j, i] = invert_eta_ij(V + dV, j, i, tables)
+        added += dV
+    return added
+
+
 def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
     """One local-inertial step.
 
@@ -43,7 +80,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
                 a = face_wetted_area_traced(
                     eta[j, i], eta[j, i + 1],
                     dem_blocks[j, i], dem_blocks[j, i + 1],
-                    dx_fine,
+                    dx_fine, axis="x",
                 )
             else:
                 a = face_wetted_area_connected(
@@ -54,7 +91,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
             h = a / dx
             slope = (eta[j, i + 1] - eta[j, i]) / dx
             q = qx[j, i + 1]
-            denom = 1.0 + G * dt * n * n * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
+            nf = _face_n(n, j, i, j, i + 1)
+            denom = 1.0 + G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
             qx_new[j, i + 1] = (q - dt * G * h * slope) / denom
 
     # y-momentum
@@ -64,7 +102,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
                 a = face_wetted_area_traced(
                     eta[j, i], eta[j + 1, i],
                     dem_blocks[j, i], dem_blocks[j + 1, i],
-                    dx_fine,
+                    dx_fine, axis="y",
                 )
             else:
                 a = face_wetted_area_connected(
@@ -75,7 +113,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
             h = a / dx
             slope = (eta[j + 1, i] - eta[j, i]) / dx
             q = qy[j + 1, i]
-            denom = 1.0 + G * dt * n * n * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
+            nf = _face_n(n, j, i, j + 1, i)
+            denom = 1.0 + G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
             qy_new[j + 1, i] = (q - dt * G * h * slope) / denom
 
     # continuity via volume

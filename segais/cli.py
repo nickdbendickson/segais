@@ -8,6 +8,7 @@
 """
 import argparse
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -45,9 +46,11 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
 
     path=True selects the 4-connected flood-fill face area.
     backend="cpu" uses the compiled OpenMP kernel (higher-sill only).
+    Deck roughness and point sources are applied. Mass error is
+    V_final - V_initial - volume added by sources.
     """
     from .kernel.nit_tables import build_tables, cell_volume
-    from .kernel.engine_nit_ref import nit_step
+    from .kernel.engine_nit_ref import nit_step, add_source_volume
 
     if deck.z_fine is not None and deck.r > 1:
         tables = build_tables(deck.z_fine, r=deck.r, dx_fine=deck.dx_fine)
@@ -56,6 +59,12 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         tables = build_tables(deck.z, r=1, dx_fine=deck.dx)
         eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
 
+    eta = np.array(eta, dtype=np.float64, copy=True)
+    n_field = np.asarray(deck.n, float)
+    if n_field.shape != eta.shape:
+        raise ValueError(
+            f"roughness shape {n_field.shape} does not match the coarse grid {eta.shape}"
+        )
     ny, nx = eta.shape
     qx = np.zeros((ny, nx + 1))
     qy = np.zeros((ny + 1, nx))
@@ -63,19 +72,33 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     use_cpu = backend == "cpu" and not path
     if use_cpu:
         from .kernel.nit_backend import nit_step_cpu
+    V0 = float(np.sum(cell_volume(eta, tables)))
+    vol_in = 0.0
+    t0 = time.perf_counter()
     t = 0.0
     steps = 0
-    while t < deck.sim_time:
+    while t < deck.sim_time - 1e-12:
+        step = min(dt, deck.sim_time - t)
+        if deck.physicalinflow and deck.sources:
+            vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         if use_cpu:
-            eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, dt)
+            eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field)
         else:
-            eta, qx, qy = nit_step(eta, qx, qy, tables, dt, path=path)
-        t += dt
+            eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path)
+        if (not deck.physicalinflow) and deck.sources:
+            vol_in += add_source_volume(eta, tables, deck.sources, t, step)
+        t += step
         steps += 1
         if steps > 100000:
             break
-    V = float(np.sum(cell_volume(eta, tables)))
-    return {"steps": steps, "wall_s": 0.0, "mass_error_m3": 0.0, "final_volume": V}
+    wall = time.perf_counter() - t0
+    V1 = float(np.sum(cell_volume(eta, tables)))
+    return {
+        "steps": steps,
+        "wall_s": wall,
+        "mass_error_m3": V1 - V0 - vol_in,
+        "final_volume": V1,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

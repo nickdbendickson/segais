@@ -93,31 +93,46 @@ def cell_volume_ij(eta_ij: float, j: int, i: int, tables) -> float:
 def invert_eta(V, tables, n_iter=24):
     """Recover eta from volume by bisection (exact inverse of cell_volume).
 
-    V must be broadcastable against the coarse grid.
+    Above the highest sub-cell the volume is linear in eta, so that range
+    is closed analytically. The old bracket stopped at z_max + 1 m and
+    deleted any deeper water.
     """
     V = np.asarray(V, float)
     s = tables["s"]
     zlo = tables["zbed"]
-    zhi = s[..., -1] + 1.0
-    lo = zlo.copy()
-    hi = np.where(V > 0, zhi, zlo)
+    ztop = s[..., -1]
+    nsub = s.shape[-1]
+    asub = float(tables["asub"])
+    Vtop = np.maximum(ztop[..., None] - s, 0.0).sum(axis=-1) * asub
+    above = (V > 0.0) & (V >= Vtop)
+    eta_above = ztop + (V - Vtop) / (nsub * asub)
+    active = (V > 0.0) & ~above
+    lo = np.where(active, zlo, zlo).astype(float, copy=True)
+    hi = np.where(active, ztop, zlo).astype(float, copy=True)
     for _ in range(n_iter):
         mid = 0.5 * (lo + hi)
         Vm = cell_volume(mid, tables)
-        lo = np.where(Vm < V, mid, lo)
-        hi = np.where(Vm >= V, mid, hi)
-    return 0.5 * (lo + hi)
+        lo = np.where(active & (Vm < V), mid, lo)
+        hi = np.where(active & (Vm >= V), mid, hi)
+    eta = 0.5 * (lo + hi)
+    eta = np.where(V <= 0.0, zlo, eta)
+    eta = np.where(above, eta_above, eta)
+    return eta
 
 
 def invert_eta_ij(V_ij: float, j: int, i: int, tables, n_iter=24) -> float:
     """Invert volume for a single coarse cell."""
     s = tables["s"][j, i]
     zlo = float(tables["zbed"][j, i])
-    zhi = float(s[-1] + 1.0)
+    ztop = float(s[-1])
     if V_ij <= 0.0:
         return zlo
-    lo, hi = zlo, zhi
-    asub = tables["asub"]
+    asub = float(tables["asub"])
+    nsub = int(s.size)
+    Vtop = float(np.sum(np.maximum(ztop - s, 0.0)) * asub)
+    if V_ij >= Vtop:
+        return ztop + (V_ij - Vtop) / (nsub * asub)
+    lo, hi = zlo, ztop
     for _ in range(n_iter):
         mid = 0.5 * (lo + hi)
         Vm = float(np.sum(np.maximum(mid - s, 0.0)) * asub)
