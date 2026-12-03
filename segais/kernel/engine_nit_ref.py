@@ -2,12 +2,14 @@
 
 Ground-up. Uses exact tables from nit_tables.py.
 Local-inertial step with wetted face area in momentum and volume table in continuity.
+Faces are zeroed when the higher sill blocks both sides (see nit_connectivity).
 """
 from __future__ import annotations
 
 import numpy as np
 
-from .nit_tables import cell_volume_ij, invert_eta_ij, face_wetted_area
+from .nit_tables import cell_volume_ij, invert_eta_ij
+from .nit_connectivity import face_wetted_area_connected
 
 G = 9.81
 
@@ -32,8 +34,9 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05):
     # x-momentum
     for j in range(ny):
         for i in range(nx - 1):
-            eta_f = max(eta[j, i], eta[j, i + 1])
-            a = face_wetted_area(eta_f, faces_x[j, i + 1], dx_fine)
+            a = face_wetted_area_connected(
+                eta[j, i], eta[j, i + 1], faces_x[j, i + 1], dx_fine
+            )
             if a <= 1e-9:
                 continue
             h = a / dx
@@ -45,8 +48,9 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05):
     # y-momentum
     for j in range(ny - 1):
         for i in range(nx):
-            eta_f = max(eta[j, i], eta[j + 1, i])
-            a = face_wetted_area(eta_f, faces_y[j + 1, i], dx_fine)
+            a = face_wetted_area_connected(
+                eta[j, i], eta[j + 1, i], faces_y[j + 1, i], dx_fine
+            )
             if a <= 1e-9:
                 continue
             h = a / dx
