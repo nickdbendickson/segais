@@ -1,10 +1,15 @@
 // CPU kernel for NIT (higher-sill default).
 // Matches engine_nit_ref.nit_step with path=False
 // and face_wetted_area_connected exactly.
+// OpenMP over rows on the momentum and continuity loops.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static const double G = 9.81;
 
@@ -29,8 +34,6 @@ static double invert_eta(const double* s, int nsub, double V, double asub,
     return 0.5 * (lo + hi);
 }
 
-// Higher-sill face area matching face_wetted_area_connected:
-// zero if the highest sill blocks both sides, else sum max(eta_f - z_k, 0)*dx_fine.
 static double face_area_connected(const double* zmax, int nedge,
                                   double eta_l, double eta_r, double dx_fine) {
     double z_peak = zmax[0];
@@ -55,7 +58,9 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
                  double dt, double n) {
-    // x-momentum
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx - 1; ++i) {
             const double* zm = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
@@ -71,7 +76,9 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             qx[j * (nx + 1) + i + 1] = (q - dt * G * h * slope) / denom;
         }
     }
-    // y-momentum
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int j = 0; j < ny - 1; ++j) {
         for (int i = 0; i < nx; ++i) {
             const double* zm = faces_y + (((j + 1) * nx + i) * nedge);
@@ -87,7 +94,9 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             qy[(j + 1) * nx + i] = (q - dt * G * h * slope) / denom;
         }
     }
-    // continuity
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx; ++i) {
             double qx_l = (i > 0) ? qx[j * (nx + 1) + i] : 0.0;
