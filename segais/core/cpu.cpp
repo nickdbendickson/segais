@@ -1,0 +1,439 @@
+// C++17 / OpenMP build of the Segais local-inertial core.
+//
+// Mirrors segais/core/scheme.py operation for operation so the two builds are
+// bit-identical for the same inputs (compile with -ffp-contract=off, no fast-math):
+//  - every min/max/clamp is the same select as the NumPy np.where;
+//  - hf^(7/3) = hf*hf*cbrt(hf) with the same integer-bit seed and fixed Newton steps;
+//  - reductions that reach results are max (order-free) or left-to-right sums done
+//    row by row and then over the rows in order, so the thread count never matters.
+//
+// Layout (row-major, row 0 = north): h, z, n, valid: ny*nx.
+// qx: ny*(nx+1), face west of cell (j,i). qy: (ny+1)*nx, face north of cell (j,i).
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+extern "C" {
+
+struct Config {
+    int32_t ny, nx;
+    int32_t theta_mode;   // 0 fixed, 1 adaptive
+    int32_t ramp;         // 0 none, 1 depth, 2 froude
+    int32_t fric2d;
+    int32_t free_n, free_s, free_e, free_w;
+    int32_t cbrt_iters;
+    double dx, theta, g, h_dry, h_max, h_vel, h_ramp, fr_low, fr_high, conv_cap;
+};
+
+}  // extern "C"
+
+namespace {
+
+inline double vmax(double a, double b) { return a >= b ? a : b; }
+inline double vmin(double a, double b) { return a <= b ? a : b; }
+inline double clamp(double x, double lo, double hi) { return x < lo ? lo : (x > hi ? hi : x); }
+
+inline double pow73(double h, int iters) {
+    uint64_t b;
+    std::memcpy(&b, &h, sizeof b);
+    b = b / 3u + 0x2A9F7893782DA1CEull;
+    double x;
+    std::memcpy(&x, &b, sizeof x);
+    for (int k = 0; k < iters; ++k) x = (2.0 * x + h / (x * x)) / 3.0;
+    return (h * h) * x;
+}
+
+inline double cap_conv(double dtC, double qw, double conv_cap) {
+    double cap = conv_cap * std::fabs(qw);
+    return dtC > cap ? cap : (dtC < -cap ? -cap : dtC);
+}
+
+// Section 4 before the cap: r*C for one wet face. F, Fw, Fe already resolved.
+inline double conv_rc(const Config& c, double q, double hf, double F, double Fw, double Fe) {
+    double C = q > 0 ? (F - Fw) / c.dx : (q < 0 ? (Fe - F) / c.dx : 0.0);
+    double r;
+    if (c.ramp == 1) {
+        r = vmin(hf / c.h_ramp, 1.0);
+    } else {
+        double Fr = (std::fabs(q) / hf) / std::sqrt(c.g * hf);
+        r = clamp((Fr - c.fr_low) / (c.fr_high - c.fr_low), 0.0, 1.0);
+    }
+    return r * C;
+}
+
+// Section 2 for one wet interior face.
+inline double face_new(const Config& c, double dt, double hf, double S, double q,
+                       double qa, double qb, double qp, double nf2, double Cr) {
+    const double hfc = vmin(hf, c.h_max);
+    const double Q = c.fric2d ? std::sqrt(q * q + qp * qp) : std::fabs(q);
+    const double gdt = c.g * dt;
+    const double denom = 1.0 + gdt * nf2 * Q / pow73(hfc, c.cbrt_iters);
+    const double press = c.g * hfc * dt * S;
+    double th;
+    if (c.theta_mode == 1) {
+        th = 1.0 - (dt / c.dx) * vmin(std::fabs(q) / hf, std::sqrt(c.g * hf));
+        th = clamp(th, 0.0, 1.0);
+    } else {
+        th = c.theta;
+    }
+    const double qw = th * q + (1.0 - th) / 2.0 * (qa + qb);
+    double qn;
+    if (c.ramp != 0) qn = (qw - press - cap_conv(dt * Cr, qw, c.conv_cap)) / denom;
+    else qn = (qw - press) / denom;
+    const bool up = ((qn > 0) && (S > 0)) || ((qn < 0) && (S < 0));
+    if (up && th < 1.0) {
+        if (c.ramp != 0) qn = (q - press - cap_conv(dt * Cr, q, c.conv_cap)) / denom;
+        else qn = (q - press) / denom;
+    }
+    return qn;
+}
+
+// Section 6 FREE edge face. Returns the signed new q.
+inline double edge_new(const Config& c, double dt, double hc, double etac, double etain,
+                       bool validc, double n2, double qprev, double qp, int sign) {
+    const bool wet = validc && (hc > c.h_dry);
+    double qn = 0.0;
+    if (wet) {
+        const double hfc = vmin(hc, c.h_max);
+        const double eg = etac - std::fabs(etac - etain);
+        const double So = (eg - etac) / c.dx;
+        const double qo = std::fabs(qprev);
+        const double Q = c.fric2d ? std::sqrt(qo * qo + qp * qp) : qo;
+        const double gdt = c.g * dt;
+        const double denom = 1.0 + gdt * n2 * Q / pow73(hfc, c.cbrt_iters);
+        qn = (qo - c.g * hfc * dt * So) / denom;
+        qn = qn > 0 ? qn : 0.0;
+    }
+    return sign > 0 ? qn : -qn;
+}
+
+inline double spd(double q, double hf, double h_vel) {
+    return hf > h_vel ? std::fabs(q) / hf : 0.0;
+}
+
+inline double froude(double q, double hf, double h_vel, double g) {
+    return hf > h_vel ? (std::fabs(q) / hf) / std::sqrt(g * hf) : 0.0;
+}
+
+}  // namespace
+
+extern "C" {
+
+int core_threads(int n) {
+#ifdef _OPENMP
+    if (n > 0) omp_set_num_threads(n);
+    return omp_get_max_threads();
+#else
+    (void)n;
+    return 1;
+#endif
+}
+
+int core_has_openmp() {
+#ifdef _OPENMP
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+// One step without sources. Reads h, qx, qy; writes the new faces into nqx, nqy and the
+// new depth into h. Work arrays: hfx/Fx (size of qx), hfy/Fy (size of qy), wetx, wety, f.
+// Returns the left-to-right sum of |q| over the FREE edge faces (sides N, S, E, W).
+double core_step(const Config* cp, double dt,
+                 const double* z, const double* n, const uint8_t* valid,
+                 double* h, const double* qx, const double* qy, double* nqx, double* nqy,
+                 double* hfx, double* Fx, uint8_t* wetx,
+                 double* hfy, double* Fy, uint8_t* wety, double* f) {
+    const Config& c = *cp;
+    const int ny = c.ny, nx = c.nx, nx1 = nx + 1;
+    const bool conv = c.ramp != 0;
+
+    // ---- pass 1: interior face depth, wet flag, momentum flux F (previous q)
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        for (int k = 1; k < nx; ++k) {
+            const int L = j * nx + k - 1, R = L + 1, fi = j * nx1 + k;
+            const double hf = vmax(z[L] + h[L], z[R] + h[R]) - vmax(z[L], z[R]);
+            const bool wet = valid[L] && valid[R] && hf > c.h_dry;
+            hfx[fi] = hf;
+            wetx[fi] = wet;
+            if (conv) {
+                const double hfs = wet ? hf : 1.0;
+                const double q = qx[fi];
+                const double u = q / hfs;
+                Fx[fi] = q * u;
+            }
+        }
+    }
+#pragma omp parallel for schedule(static)
+    for (int j = 1; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const int L = (j - 1) * nx + i, R = j * nx + i, fi = j * nx + i;
+            const double hf = vmax(z[L] + h[L], z[R] + h[R]) - vmax(z[L], z[R]);
+            const bool wet = valid[L] && valid[R] && hf > c.h_dry;
+            hfy[fi] = hf;
+            wety[fi] = wet;
+            if (conv) {
+                const double hfs = wet ? hf : 1.0;
+                const double q = qy[fi];
+                const double u = q / hfs;
+                Fy[fi] = q * u;
+            }
+        }
+    }
+
+    // ---- pass 2: new interior faces
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        for (int k = 1; k < nx; ++k) {
+            const int L = j * nx + k - 1, R = L + 1, fi = j * nx1 + k;
+            if (!wetx[fi]) { nqx[fi] = 0.0; continue; }
+            const double hf = hfx[fi];
+            const double etaL = z[L] + h[L], etaR = z[R] + h[R];
+            const double S = (etaR - etaL) / c.dx;
+            const double q = qx[fi];
+            const double qp = (((qy[j * nx + k - 1] + qy[(j + 1) * nx + k - 1]) + qy[j * nx + k])
+                               + qy[(j + 1) * nx + k]) * 0.25;
+            const double nf = 0.5 * (n[L] + n[R]);
+            double Cr = 0.0;
+            if (conv) {
+                const double F = Fx[fi];
+                const double Fw = (k - 1 >= 1 && wetx[fi - 1]) ? Fx[fi - 1] : F;
+                const double Fe = (k + 1 <= nx - 1 && wetx[fi + 1]) ? Fx[fi + 1] : F;
+                Cr = conv_rc(c, q, hf, F, Fw, Fe);
+            }
+            nqx[fi] = face_new(c, dt, hf, S, q, qx[fi - 1], qx[fi + 1], qp, nf * nf, Cr);
+        }
+    }
+#pragma omp parallel for schedule(static)
+    for (int j = 1; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const int L = (j - 1) * nx + i, R = j * nx + i, fi = j * nx + i;
+            if (!wety[fi]) { nqy[fi] = 0.0; continue; }
+            const double hf = hfy[fi];
+            const double etaL = z[L] + h[L], etaR = z[R] + h[R];
+            const double S = (etaR - etaL) / c.dx;
+            const double q = qy[fi];
+            const double qp = (((qx[(j - 1) * nx1 + i] + qx[(j - 1) * nx1 + i + 1]) + qx[j * nx1 + i])
+                               + qx[j * nx1 + i + 1]) * 0.25;
+            const double nf = 0.5 * (n[L] + n[R]);
+            double Cr = 0.0;
+            if (conv) {
+                const double F = Fy[fi];
+                const double Fw = (j - 1 >= 1 && wety[fi - nx]) ? Fy[fi - nx] : F;
+                const double Fe = (j + 1 <= ny - 1 && wety[fi + nx]) ? Fy[fi + nx] : F;
+                Cr = conv_rc(c, q, hf, F, Fw, Fe);
+            }
+            nqy[fi] = face_new(c, dt, hf, S, q, qy[fi - nx], qy[fi + nx], qp, nf * nf, Cr);
+        }
+    }
+
+    // ---- edges (closed: 0; FREE: section 6), from the previous state
+    for (int j = 0; j < ny; ++j) {
+        nqx[j * nx1] = 0.0;
+        nqx[j * nx1 + nx] = 0.0;
+    }
+    for (int i = 0; i < nx; ++i) {
+        nqy[i] = 0.0;
+        nqy[ny * nx + i] = 0.0;
+    }
+    if (c.free_e || c.free_w) {
+        for (int side = 0; side < 2; ++side) {
+            const bool east = side == 0;
+            if (east ? !c.free_e : !c.free_w) continue;
+            for (int j = 0; j < ny; ++j) {
+                const int ic = east ? nx - 1 : 0, ii = east ? nx - 2 : 1;
+                const int cc = j * nx + ic;
+                const double etac = z[cc] + h[cc];
+                double etain = z[cc];
+                if (nx >= 2) {
+                    const int ci = j * nx + ii;
+                    etain = valid[ci] ? z[ci] + h[ci] : z[cc];
+                }
+                const int fi = j * nx1 + (east ? nx : 0);
+                const double qp = (qy[j * nx + ic] + qy[(j + 1) * nx + ic]) * 0.5;
+                nqx[fi] = edge_new(c, dt, h[cc], etac, etain, valid[cc], n[cc] * n[cc], qx[fi], qp,
+                                   east ? 1 : -1);
+            }
+        }
+    }
+    if (c.free_n || c.free_s) {
+        for (int side = 0; side < 2; ++side) {
+            const bool south = side == 0;
+            if (south ? !c.free_s : !c.free_n) continue;
+            for (int i = 0; i < nx; ++i) {
+                const int jc = south ? ny - 1 : 0, ji = south ? ny - 2 : 1;
+                const int cc = jc * nx + i;
+                const double etac = z[cc] + h[cc];
+                double etain = z[cc];
+                if (ny >= 2) {
+                    const int ci = ji * nx + i;
+                    etain = valid[ci] ? z[ci] + h[ci] : z[cc];
+                }
+                const int fi = (south ? ny : 0) * nx + i;
+                const double qp = (qx[jc * nx1 + i] + qx[jc * nx1 + i + 1]) * 0.5;
+                nqy[fi] = edge_new(c, dt, h[cc], etac, etain, valid[cc], n[cc] * n[cc], qy[fi], qp,
+                                   south ? 1 : -1);
+            }
+        }
+    }
+
+    // ---- positivity (section 5)
+    const double dtdx2 = dt * c.dx;
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const int cc = j * nx + i;
+            const double qw = nqx[j * nx1 + i], qe = nqx[j * nx1 + i + 1];
+            const double qn = nqy[j * nx + i], qs = nqy[(j + 1) * nx + i];
+            const double outW = qw < 0 ? -qw : 0.0;
+            const double outE = qe > 0 ? qe : 0.0;
+            const double outN = qn < 0 ? -qn : 0.0;
+            const double outS = qs > 0 ? qs : 0.0;
+            const double out = ((outW + outE) + outN) + outS;
+            const double V = dtdx2 * out;
+            const double A = h[cc] * c.dx * c.dx;
+            f[cc] = (valid[cc] && V > A) ? A / V : 1.0;
+        }
+    }
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        for (int k = 0; k <= nx; ++k) {
+            const int fi = j * nx1 + k;
+            const double q = nqx[fi];
+            const double fL = k >= 1 ? f[j * nx + k - 1] : 1.0;
+            const double fR = k <= nx - 1 ? f[j * nx + k] : 1.0;
+            nqx[fi] = q * (q > 0 ? fL : fR);
+        }
+    }
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j <= ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const int fi = j * nx + i;
+            const double q = nqy[fi];
+            const double fN = j >= 1 ? f[(j - 1) * nx + i] : 1.0;
+            const double fS = j <= ny - 1 ? f[j * nx + i] : 1.0;
+            nqy[fi] = q * (q > 0 ? fN : fS);
+        }
+    }
+
+    // ---- continuity
+    const double dtdx = dt / c.dx;
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const int cc = j * nx + i;
+            const double div = ((nqx[j * nx1 + i + 1] - nqx[j * nx1 + i]) + nqy[(j + 1) * nx + i])
+                               - nqy[j * nx + i];
+            const double hn = h[cc] - dtdx * div;
+            h[cc] = hn > 0 ? hn : 0.0;
+        }
+    }
+
+    // ---- FREE edge outflow, left to right, sides N, S, E, W
+    double sN = 0.0, sS = 0.0, sE = 0.0, sW = 0.0;
+    if (c.free_n) for (int i = 0; i < nx; ++i) sN += std::fabs(nqy[i]);
+    if (c.free_s) for (int i = 0; i < nx; ++i) sS += std::fabs(nqy[ny * nx + i]);
+    if (c.free_e) for (int j = 0; j < ny; ++j) sE += std::fabs(nqx[j * nx1 + nx]);
+    if (c.free_w) for (int j = 0; j < ny; ++j) sW += std::fabs(nqx[j * nx1]);
+    return ((sN + sS) + sE) + sW;
+}
+
+// Update max depth / speed / arrival rasters and the section-9 diagnostics at time t;
+// return max(sqrt(g h) + |u|) over wet cells (0 when none is wet).
+// Work: Hc (ny*nx, total head), rowmax (ny), rowrise (ny).
+double core_observe(const Config* cp, double t, double arr_depth,
+                    const double* z, const uint8_t* valid, const double* h,
+                    const double* qx, const double* qy,
+                    double* hmax, double* vmaxa, double* inittm, double* maxtm,
+                    double* frmax, double* head, uint8_t* dropx, uint8_t* dropy,
+                    double* Hc, double* rowmax, double* rowrise) {
+    const Config& c = *cp;
+    const int ny = c.ny, nx = c.nx, nx1 = nx + 1;
+    const double g = c.g, hv = c.h_vel;
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        double rm = 0.0;
+        for (int i = 0; i < nx; ++i) {
+            const int cc = j * nx + i;
+            const double hc = valid[cc] ? h[cc] : 0.0;
+            double hW, hE, hN, hS;
+            hW = (i == 0) ? hc : vmax(z[cc - 1] + h[cc - 1], z[cc] + h[cc]) - vmax(z[cc - 1], z[cc]);
+            hE = (i == nx - 1) ? hc : vmax(z[cc] + h[cc], z[cc + 1] + h[cc + 1]) - vmax(z[cc], z[cc + 1]);
+            hN = (j == 0) ? hc : vmax(z[cc - nx] + h[cc - nx], z[cc] + h[cc]) - vmax(z[cc - nx], z[cc]);
+            hS = (j == ny - 1) ? hc : vmax(z[cc] + h[cc], z[cc + nx] + h[cc + nx]) - vmax(z[cc], z[cc + nx]);
+            const double qW = qx[j * nx1 + i], qE = qx[j * nx1 + i + 1];
+            const double qN = qy[j * nx + i], qS = qy[(j + 1) * nx + i];
+            const double uW = spd(qW, hW, hv), uE = spd(qE, hE, hv);
+            const double uN = spd(qN, hN, hv), uS = spd(qS, hS, hv);
+            const double ucx = vmax(uW, uE), ucy = vmax(uN, uS);
+            const double um = vmax(ucx, ucy);
+            const double vel = std::sqrt(ucx * ucx + ucy * ucy);
+            Hc[cc] = (z[cc] + h[cc]) + vel * vel / (2.0 * g);
+            if (!valid[cc]) continue;
+            if (vel > vmaxa[cc]) vmaxa[cc] = vel;
+            if (h[cc] > hmax[cc]) { hmax[cc] = h[cc]; maxtm[cc] = t; }
+            if (inittm[cc] < 0 && h[cc] > arr_depth) inittm[cc] = t;
+            const double frc = vmax(vmax(froude(qW, hW, hv, g), froude(qE, hE, hv, g)),
+                                    vmax(froude(qN, hN, hv, g), froude(qS, hS, hv, g)));
+            if (frc > frmax[cc]) frmax[cc] = frc;
+            if (h[cc] > c.h_dry) {
+                const double s = std::sqrt(g * h[cc]) + um;
+                if (s > rm) rm = s;
+            }
+        }
+        rowmax[j] = rm;
+    }
+    // head rise and bed-drop flags on interior faces (rows of x faces, rows of y faces)
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        double rr = 0.0;
+        for (int k = 1; k < nx; ++k) {
+            const double q = qx[j * nx1 + k];
+            if (q == 0) continue;
+            const int L = j * nx + k - 1, R = L + 1;
+            const double r = q > 0 ? Hc[R] - Hc[L] : Hc[L] - Hc[R];
+            if (r > rr) rr = r;
+            const double hup = q > 0 ? h[L] : h[R];
+            if (std::fabs(z[L] - z[R]) > hup) dropx[j * nx1 + k] = 1;
+        }
+        if (j >= 1) {
+            for (int i = 0; i < nx; ++i) {
+                const double q = qy[j * nx + i];
+                if (q == 0) continue;
+                const int L = (j - 1) * nx + i, R = j * nx + i;
+                const double r = q > 0 ? Hc[R] - Hc[L] : Hc[L] - Hc[R];
+                if (r > rr) rr = r;
+                const double hup = q > 0 ? h[L] : h[R];
+                if (std::fabs(z[L] - z[R]) > hup) dropy[j * nx + i] = 1;
+            }
+        }
+        rowrise[j] = rr;
+    }
+    double rise = 0.0;
+    for (int j = 0; j < ny; ++j) if (rowrise[j] > rise) rise = rowrise[j];
+    if (rise > head[0]) head[0] = rise;
+    double m = 0.0;
+    for (int j = 0; j < ny; ++j) if (rowmax[j] > m) m = rowmax[j];
+    return m;
+}
+
+// Left-to-right sum of a (ny, nx) array: each row in order, then the rows in order.
+double core_seqsum(int ny, int nx, const double* a, double* rowsum) {
+#pragma omp parallel for schedule(static)
+    for (int j = 0; j < ny; ++j) {
+        double s = 0.0;
+        for (int i = 0; i < nx; ++i) s += a[j * nx + i];
+        rowsum[j] = s;
+    }
+    double s = 0.0;
+    for (int j = 0; j < ny; ++j) s += rowsum[j];
+    return s;
+}
+
+}  // extern "C"
