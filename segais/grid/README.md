@@ -138,16 +138,13 @@ print(result.summary())
 
 ## Limits
 
-- With the default NIT face rule a face passes no flow until one side is above the
-  **highest** point of the face, so a slot through a face only carries water with `--path`
-  (the per-sub-edge face rule). `--path` runs the NumPy reference, which is slow (about
-  5 ms per step on 84 cells). Crests work with both rules.
+- NIT's default face rule (per sub-edge) lets a slot or channel through a face carry water
+  as soon as it is wet, and its compound friction conveys each sub-edge by its own depth.
+  The older higher-sill rule (`--face-rule sill`) keeps a face shut until one side tops its
+  highest pixel; crests work with both rules.
 - NIT starts every cell with its water surface at the coarse DEM level. If the coarse DEM
   is the mean of each block, every cell starts with water in its low pixels. Use the
   lowest fine pixel of each block as the coarse DEM for a dry start (the example does).
-- NIT friction uses the mean depth of the wet face. A deep narrow slot therefore conveys
-  less than it should (the h^(5/3) bias). A conveyance-weighted face roughness, as in
-  van Ormondt et al. (2025), would remove it; that is a solver change, not conditioning.
 - A crest is moved by up to half a coarse cell. The sliver between the crest and its face
   joins the cell on the wrong side. Splitting such cells (Begmohammadi et al., 2021) is the
   exact treatment and is not implemented.

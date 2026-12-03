@@ -3,16 +3,16 @@
 Ground-up. Uses exact tables from nit_tables.py.
 Local-inertial step with wetted face area in momentum and volume table in continuity.
 
-Face area:
-- default: higher-sill filter (face_wetted_area_connected)
-- path=True: 4-connected flood-fill (face_wetted_area_traced)
+Face depths (nit_connectivity): "subedge" (default), "sill" (the old rule), or path=True
+(4-connected flood fill, the same result as "subedge"). Friction: "compound" (default) or
+"mean" (face_discharge).
 """
 from __future__ import annotations
 
 import numpy as np
 
 from .nit_tables import cell_volume, cell_volume_ij, invert_eta_ij
-from .nit_connectivity import face_wetted_area_connected, face_wetted_area_traced
+from .nit_connectivity import face_depths, face_depths_traced
 
 G = 9.81
 
@@ -54,14 +54,50 @@ def add_source_volume(eta, tables, sources, t, dt):
     return added
 
 
-def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
+FRICTIONS = ("compound", "mean")
+
+
+def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound"):
+    """New unit discharge across one face from its sub-edge depths `d` (m).
+
+    h = A / dx is the face's mean depth (wet area over the coarse width). The friction is
+    implicit in |q| as in the local-inertial step, with one of two conveyances:
+
+    - "compound" (default): K = <d^(5/3)>, the mean over the sub-edges, so a steady face
+      carries q = K sqrt(S) / n, the sum of each sub-edge's Manning flow. This is
+      van Ormondt et al. (2025)'s representative roughness, n_u = n <d>^(5/3) / <d^(5/3)>,
+      with one n per face. Friction term g dt n^2 |q| h / K^2.
+    - "mean": Manning on the mean depth, g dt n^2 |q| / h^(7/3) (NIT before 2026-12-03). A
+      face wet over a fraction f of its width at uniform depth carries f^(2/3) of the
+      compound flow: 34 % for one sub-edge in five.
+
+    Both agree on a uniformly wet face. Returns 0 for a dry face.
+    """
+    a = float(np.sum(d)) * dx_fine
+    if a <= 1e-9:
+        return 0.0
+    h = a / dx
+    if friction == "compound":
+        k = max(float(np.sum(d ** (5.0 / 3.0))) * dx_fine / dx, 1e-10)
+        fric = G * dt * nf * nf * abs(q) * h / (k * k)
+    elif friction == "mean":
+        fric = G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
+    else:
+        raise ValueError(f"friction must be one of {FRICTIONS}, not {friction!r}")
+    return (q - dt * G * h * slope) / (1.0 + fric)
+
+
+def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="subedge",
+             friction="compound"):
     """One local-inertial step.
 
     eta : (ny, nx) free-surface
     qx  : (ny, nx+1) x-discharge
     qy  : (ny+1, nx) y-discharge
     tables : from build_tables
-    path : if True, use 4-connected flood-fill for face area
+    path : if True, use the 4-connected flood-fill face depths (same result as "subedge")
+    face_rule : "subedge" (default) or "sill" (see nit_connectivity)
+    friction : "compound" (default) or "mean" (see face_discharge)
     """
     ny, nx = eta.shape
     dx = tables["dx"]
@@ -79,47 +115,27 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
     for j in range(ny):
         for i in range(nx - 1):
             if path and dem_blocks is not None:
-                a = face_wetted_area_traced(
-                    eta[j, i], eta[j, i + 1],
-                    dem_blocks[j, i], dem_blocks[j, i + 1],
-                    dx_fine, axis="x",
-                    crest=None if crest_x is None else crest_x[j, i + 1],
-                )
+                d = face_depths_traced(
+                    eta[j, i], eta[j, i + 1], dem_blocks[j, i], dem_blocks[j, i + 1],
+                    axis="x", crest=None if crest_x is None else crest_x[j, i + 1])
             else:
-                a = face_wetted_area_connected(
-                    eta[j, i], eta[j, i + 1], faces_x[j, i + 1], dx_fine
-                )
-            if a <= 1e-9:
-                continue
-            h = a / dx
+                d = face_depths(eta[j, i], eta[j, i + 1], faces_x[j, i + 1], face_rule)
             slope = (eta[j, i + 1] - eta[j, i]) / dx
-            q = qx[j, i + 1]
-            nf = _face_n(n, j, i, j, i + 1)
-            denom = 1.0 + G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
-            qx_new[j, i + 1] = (q - dt * G * h * slope) / denom
+            qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, _face_n(n, j, i, j, i + 1),
+                                              dt, dx, dx_fine, friction)
 
     # y-momentum
     for j in range(ny - 1):
         for i in range(nx):
             if path and dem_blocks is not None:
-                a = face_wetted_area_traced(
-                    eta[j, i], eta[j + 1, i],
-                    dem_blocks[j, i], dem_blocks[j + 1, i],
-                    dx_fine, axis="y",
-                    crest=None if crest_y is None else crest_y[j + 1, i],
-                )
+                d = face_depths_traced(
+                    eta[j, i], eta[j + 1, i], dem_blocks[j, i], dem_blocks[j + 1, i],
+                    axis="y", crest=None if crest_y is None else crest_y[j + 1, i])
             else:
-                a = face_wetted_area_connected(
-                    eta[j, i], eta[j + 1, i], faces_y[j + 1, i], dx_fine
-                )
-            if a <= 1e-9:
-                continue
-            h = a / dx
+                d = face_depths(eta[j, i], eta[j + 1, i], faces_y[j + 1, i], face_rule)
             slope = (eta[j + 1, i] - eta[j, i]) / dx
-            q = qy[j + 1, i]
-            nf = _face_n(n, j, i, j + 1, i)
-            denom = 1.0 + G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
-            qy_new[j + 1, i] = (q - dt * G * h * slope) / denom
+            qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, _face_n(n, j, i, j + 1, i),
+                                              dt, dx, dx_fine, friction)
 
     limit_outflow(eta, qx_new, qy_new, tables, dt)
 
@@ -179,7 +195,7 @@ def depth_from_eta(eta, tables):
     return np.maximum(np.asarray(eta, float) - tables["zbed"], 0.0)
 
 
-def cell_speed(eta, qx, qy, tables):
+def cell_speed(eta, qx, qy, tables, face_rule="subedge"):
     """Faster-face speed, q / flow depth. Faces shallower than 1 cm are 0.
 
     Same publication rule as HYB maxVc: a thin face cannot publish a large
@@ -195,7 +211,7 @@ def cell_speed(eta, qx, qy, tables):
     def _axis(el, er, faces, q):
         eta_f = np.maximum(el, er)
         zmax = faces.max(axis=-1)
-        blocked = (zmax >= el) & (zmax >= er)
+        blocked = (zmax >= el) & (zmax >= er) if face_rule == "sill" else False
         h = np.maximum(eta_f[..., None] - faces, 0.0).sum(axis=-1) * dx_fine / dx
         h = np.where(blocked, 0.0, h)
         hf = np.minimum(h, H_CAP)
@@ -220,7 +236,7 @@ def _series_times(series):
     return np.asarray(series[0], float)
 
 
-def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources):
+def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="subedge"):
     """Local-inertial step: cfl * dx / max(sqrt(gh), face speed), and not past
     the next hydrograph ordinate. A dry grid uses dt_max.
     """
@@ -228,7 +244,7 @@ def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources):
     hmax = float(h.max()) if h.size else 0.0
     signal = (G * hmax) ** 0.5 if hmax > H_DRY else 0.0
     if qx is not None and qy is not None and hmax > H_DRY:
-        signal = max(signal, float(cell_speed(eta, qx, qy, tables).max()))
+        signal = max(signal, float(cell_speed(eta, qx, qy, tables, face_rule).max()))
     dt = float(dt_max)
     dx = float(tables["dx"])
     if signal > 1e-9:

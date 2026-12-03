@@ -1,12 +1,18 @@
 """Hydraulic connectivity for NIT faces.
 
-Two levels:
+A face is the common edge of two coarse cells, r sub-edges long, each sub-edge at the higher of
+the two fine pixels that meet there (Nithila Devi and Kuiry 2024, Eq. 11). Face rules:
 
-1. face_wetted_area_connected — higher-sill test (conservative, fast).
-2. face_wetted_area_traced   — path-tracing flood-fill on the fine DEM.
-   A face segment carries flow when wet water reaches it on the upstream
-   side (the cell with the higher surface) and stands above the segment's
-   sill. The downstream side may be dry: that is how a dry cell gets wet.
+1. "subedge" (default) — each sub-edge carries the depth of the higher of the two cell
+   surfaces above its own sill, max(eta_f - z_k, 0). A slot or channel through a bank conveys
+   as soon as the water is above the slot. `face_depths`.
+2. "sill" — the rule NIT used before 2026-12-03: the whole face stays shut until one cell's
+   surface is above the face's HIGHEST sub-edge. A one-pixel slot through a bank never
+   conveys until the bank overtops. Kept for comparisons.
+3. path-traced (`--path`) — a 4-connected flood fill on the fine pixels, slow, NumPy only.
+   With one water level per coarse cell every pixel below that level is wet, so the fill
+   reaches every such pixel and the traced depths equal rule 1 (a test pins this). It stays
+   as a cross-check of rule 1.
 """
 from __future__ import annotations
 
@@ -15,13 +21,25 @@ import numpy as np
 from .nit_tables import face_wetted_area
 
 
-def face_wetted_area_connected(eta_left, eta_right, faces, dx_fine):
-    """Wetted face area, zeroed if the higher sill blocks both sides."""
+FACE_RULES = ("subedge", "sill")
+
+
+def face_depths(eta_left, eta_right, faces, rule="subedge"):
+    """Depth of water over each sub-edge of a face, (r,), under `rule` (see the module notes)."""
+    faces = np.asarray(faces, float)
+    if rule not in FACE_RULES:
+        raise ValueError(f"face rule must be one of {FACE_RULES}, not {rule!r}")
     eta_f = max(eta_left, eta_right)
-    z_max = float(np.max(faces))
-    if z_max >= eta_left and z_max >= eta_right:
-        return 0.0
-    return face_wetted_area(eta_f, faces, dx_fine)
+    if rule == "sill":
+        z_max = float(np.max(faces))
+        if z_max >= eta_left and z_max >= eta_right:
+            return np.zeros_like(faces)
+    return np.maximum(eta_f - faces, 0.0)
+
+
+def face_wetted_area_connected(eta_left, eta_right, faces, dx_fine):
+    """Wetted face area under the "sill" rule: zero until a surface tops the highest sub-edge."""
+    return float(np.sum(face_depths(eta_left, eta_right, faces, "sill")) * dx_fine)
 
 
 def _flood(dem, eta, start_mask):
@@ -47,7 +65,13 @@ def _flood(dem, eta, start_mask):
 
 def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, axis="x",
                             crest=None):
-    """Path-traced wetted face area.
+    """Path-traced wetted face area: the sum of `face_depths_traced` times dx_fine."""
+    return float(np.sum(face_depths_traced(eta_left, eta_right, dem_left, dem_right, axis,
+                                           crest)) * dx_fine)
+
+
+def face_depths_traced(eta_left, eta_right, dem_left, dem_right, axis="x", crest=None):
+    """Path-traced depth over each sub-edge of a face, (r,).
 
     dem_left, dem_right : (r, r) fine beds of the two coarse cells that share
     the face. axis="x" is an east-west face (right column of the west cell,
@@ -58,8 +82,7 @@ def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, a
     higher surface (both sides when the surfaces are level). The downstream pixel may be
     dry, so water can enter a dry cell through a slot. Asking for wet water on both sides,
     as this function once did, left every dry cell dry for ever.
-    The return is an area: sum of depth over the higher sill times dx_fine,
-    not a wet length. crest, when given, is a minimum spill level for the whole face
+    crest, when given, is a minimum spill level for the whole face
     (a levee or road crest placed on the face by SegaisGrid, segais.grid).
     """
     seed_l = dem_left < eta_left
@@ -83,4 +106,4 @@ def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, a
         z_face = np.maximum(z_face, crest)
     eta_f = max(eta_left, eta_right)
     depth = np.maximum(eta_f - z_face, 0.0)
-    return float(np.sum(np.where(face_wet, depth, 0.0)) * dx_fine)
+    return np.where(face_wet, depth, 0.0)

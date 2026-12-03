@@ -51,11 +51,14 @@ def _write_stats(directory: Path, resroot: str, stats: dict) -> None:
 
 
 def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str = "auto",
-                 out_dir: Path | None = None):
+                 out_dir: Path | None = None, face_rule: str = "subedge",
+                 friction: str = "compound"):
     """NIT reference path. Uses fine DEM + r when present; otherwise r=1.
 
-    path=True selects the 4-connected flood-fill face area (NumPy only).
-    backend "auto" or "cpu" uses the compiled OpenMP kernel (higher-sill only).
+    path=True selects the 4-connected flood-fill face depths (NumPy only; same result as the
+    default "subedge" rule, kept as a cross-check). face_rule "subedge" (default) or "sill" (the
+    rule before 2026-12-03), friction "compound" (default) or "mean": see engine_nit_ref.
+    backend "auto" or "cpu" uses the compiled OpenMP kernel.
     Point sources come from the deck (.bci / .bdy). The step is
     cfl * dx / max(sqrt(gh), face speed), held to the next hydrograph time.
     Writes <resroot>.max (depth) and <resroot>.maxVc (faster-face speed).
@@ -125,28 +128,31 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     last_dt = dt_max
     min_dt = dt_max
     while t < deck.sim_time - 1e-12:
-        step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources)
+        step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule)
         step = min(step, deck.sim_time - t)
         if deck.physicalinflow and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         try:
             if use_cpu:
-                eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field)
+                eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field,
+                                           face_rule=face_rule, friction=friction)
             else:
-                eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path)
+                eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
+                                       face_rule=face_rule, friction=friction)
         except Exception as e:
             if backend != "auto" or not use_cpu:
                 raise
             use_cpu = False
             cpu_note = str(e)
-            eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path)
+            eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
+                                   face_rule=face_rule, friction=friction)
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         if deck.free:
             vol_out += free_edge_outflow(eta, qfree, tables, deck.free, n_field, step)
         h = depth_from_eta(eta, tables)
         h_max = np.maximum(h_max, h)
-        vel_max = np.maximum(vel_max, cell_speed(eta, qx, qy, tables))
+        vel_max = np.maximum(vel_max, cell_speed(eta, qx, qy, tables, face_rule))
         t += step
         steps += 1
         last_dt = step
@@ -174,6 +180,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         "t_end_s": t,
         "backend": which,
         "solver": "nit",
+        "face_rule": "path" if (path and not use_cpu) else face_rule,
+        "friction": friction,
     }
     if cpu_note and which == "numpy" and backend == "auto":
         stats["backend_note"] = cpu_note
@@ -230,7 +238,14 @@ def main(argv: list[str] | None = None) -> int:
                           "coa (adaptive theta), coc (damped convection), coh (both), "
                           "or nit (subgrid reference)")
     run.add_argument("--path", action="store_true",
-                     help="NIT only: use 4-connected flood-fill for face area")
+                     help="NIT only: 4-connected flood-fill face depths on NumPy (a slow "
+                          "cross-check; same result as the default face rule)")
+    run.add_argument("--face-rule", default="subedge", choices=["subedge", "sill"],
+                     help="NIT only: subedge (default, each sub-edge wets on its own) or sill "
+                          "(face shut until a surface tops its highest sub-edge; the old rule)")
+    run.add_argument("--nit-friction", default="compound", choices=["compound", "mean"],
+                     help="NIT only: compound (default, summed sub-edge conveyance) or mean "
+                          "(Manning on the mean face depth; the old rule)")
     run.add_argument("--backend", default="auto",
                      choices=["auto", "numpy", "cpu"],
                      help="auto (compiled CPU when it builds, else NumPy), numpy or cpu")
@@ -275,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.solver == "nit":
             stats = _run_nit_ref(
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,
+                face_rule=args.face_rule, friction=args.nit_friction,
             )
             _write_stats(out_dir, deck.resroot, stats)
         else:

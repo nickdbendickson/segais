@@ -35,17 +35,27 @@ def _build():
         [ctypes.POINTER(ctypes.c_double)] * 7
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 4
+        + [ctypes.c_int] * 2
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     _LIB = lib
     return lib
 
 
-def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05):
-    """One higher-sill NIT step on the CPU kernel. Updates eta, qx, qy in place.
+FACE_RULE_CODE = {"subedge": 0, "sill": 1}
+FRICTION_CODE = {"compound": 0, "mean": 1}
 
-    n is a scalar or a coarse-grid Manning field.
+
+def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction="compound"):
+    """One NIT step on the CPU kernel. Updates eta, qx, qy in place.
+
+    n is a scalar or a coarse-grid Manning field. face_rule and friction as in
+    engine_nit_ref.nit_step.
     """
+    if face_rule not in FACE_RULE_CODE:
+        raise ValueError(f"face rule must be one of {tuple(FACE_RULE_CODE)}, not {face_rule!r}")
+    if friction not in FRICTION_CODE:
+        raise ValueError(f"friction must be one of {tuple(FRICTION_CODE)}, not {friction!r}")
     lib = _build()
     ny, nx = eta.shape
     s = np.ascontiguousarray(tables["s"].reshape(ny * nx, -1))
@@ -65,7 +75,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05):
         n_cell.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         ny, nx, s.shape[1], fx.shape[-1],
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
-        float(dt),
+        float(dt), FACE_RULE_CODE[face_rule], FRICTION_CODE[friction],
     )
     if eta_c is not eta:
         eta[...] = eta_c

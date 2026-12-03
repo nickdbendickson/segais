@@ -376,7 +376,7 @@ def test_pipeline_from_config_writes_everything(tmp_path):
         condition_from_config(z, 1.0, 10, {"levees": {}}, tmp_path, nodata=None)
 
 
-def _example_run(folder, culvert, conditioned, path=True):
+def _example_run(folder, culvert, conditioned, path=False):
     """Build the worked example, optionally condition it, run the subgrid solver.
     Returns the largest depth in the coarse columns downstream of the road."""
     from segais.cli import _run_nit_ref
