@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -102,6 +103,44 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double denom = 1.0 + G * dt * nf * nf * std::fabs(q)
                            / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
             qy[(j + 1) * nx + i] = (q - dt * G * h * slope) / denom;
+        }
+    }
+    // Positivity (engine_nit_ref.limit_outflow): a cell cannot send more water than it
+    // holds, so each face takes its donor cell's factor. Without it the clamp below
+    // created water on draining fronts.
+    std::vector<double> fac(static_cast<size_t>(ny) * nx, 1.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            double out = 0.0;
+            if (i < nx - 1) out += std::max(qx[j * (nx + 1) + i + 1], 0.0);
+            if (i > 0) out += std::max(-qx[j * (nx + 1) + i], 0.0);
+            if (j < ny - 1) out += std::max(qy[(j + 1) * nx + i], 0.0);
+            if (j > 0) out += std::max(-qy[j * nx + i], 0.0);
+            double need = out * dt * dx;
+            const double* s = s_sorted + ((j * nx + i) * nsub);
+            double V = cell_volume(s, nsub, eta[j * nx + i], asub);
+            if (need > V) fac[j * nx + i] = V / need;
+        }
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx - 1; ++i) {
+            double& q = qx[j * (nx + 1) + i + 1];
+            q *= (q > 0.0) ? fac[j * nx + i] : fac[j * nx + i + 1];
+        }
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int j = 0; j < ny - 1; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            double& q = qy[(j + 1) * nx + i];
+            q *= (q > 0.0) ? fac[j * nx + i] : fac[(j + 1) * nx + i];
         }
     }
 #ifdef _OPENMP

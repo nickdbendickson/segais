@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import ctypes
 import os
-import subprocess
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -19,13 +17,19 @@ _LIB = None
 
 
 def _build():
+    """Compile cpu_kernels_nit.cpp once per source/compiler (cached in ~/.cache/segais).
+
+    Uses the same compiler and OpenMP detection as the HYB build, so Apple clang with
+    Homebrew libomp works, and a missing OpenMP builds a one-core library instead of
+    failing. The library is renamed into place, so parallel runs never share a
+    half-written file.
+    """
     global _LIB
     if _LIB is not None:
         return _LIB
-    out = Path(tempfile.gettempdir()) / "libnit_cpu.so"
-    cmd = ["g++", "-O3", "-fopenmp", "-shared", "-fPIC", "-o", str(out), str(SRC)]
-    subprocess.check_call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    lib = ctypes.CDLL(str(out))
+    from .cpu_backend import compile_cached
+    out = compile_cached("nit", str(SRC), [str(SRC)])
+    lib = ctypes.CDLL(out)
     lib.nit_step_cpu.argtypes = (
         [ctypes.POINTER(ctypes.c_double)] * 7
         + [ctypes.c_int] * 4

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .nit_tables import cell_volume_ij, invert_eta_ij
+from .nit_tables import cell_volume, cell_volume_ij, invert_eta_ij
 from .nit_connectivity import face_wetted_area_connected, face_wetted_area_traced
 
 G = 9.81
@@ -117,6 +117,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
             denom = 1.0 + G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
             qy_new[j + 1, i] = (q - dt * G * h * slope) / denom
 
+    limit_outflow(eta, qx_new, qy_new, tables, dt)
+
     # continuity via volume
     eta_new = eta.copy()
     for j in range(ny):
@@ -130,6 +132,37 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
             V_new = max(V_old + dV, 0.0)
             eta_new[j, i] = invert_eta_ij(V_new, j, i, tables)
     return eta_new, qx_new, qy_new
+
+
+def limit_outflow(eta, qx, qy, tables, dt):
+    """Scale each cell's outgoing faces so it cannot send more water than it holds.
+
+    Without this a draining cell went below zero volume and the clamp in the
+    continuity update created water (several % of the volume on a dam break down
+    a slope). Same rule as HYB: a face takes the factor of its donor cell. Works
+    in place on interior faces; boundary faces are 0 here.
+    """
+    ny, nx = eta.shape
+    dx = float(tables["dx"])
+    V = cell_volume(eta, tables)
+    out = np.zeros((ny, nx))
+    if nx > 1:
+        f = qx[:, 1:-1]
+        out[:, :-1] += np.maximum(f, 0.0)
+        out[:, 1:] += np.maximum(-f, 0.0)
+    if ny > 1:
+        f = qy[1:-1, :]
+        out[:-1, :] += np.maximum(f, 0.0)
+        out[1:, :] += np.maximum(-f, 0.0)
+    need = out * dt * dx
+    fac = np.ones((ny, nx))
+    np.divide(V, need, out=fac, where=need > V)
+    if nx > 1:
+        f = qx[:, 1:-1]
+        qx[:, 1:-1] = f * np.where(f > 0.0, fac[:, :-1], fac[:, 1:])
+    if ny > 1:
+        f = qy[1:-1, :]
+        qy[1:-1, :] = f * np.where(f > 0.0, fac[:-1, :], fac[1:, :])
 
 
 H_DRY = 1e-3
@@ -204,3 +237,77 @@ def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources):
     if not dt > 0.0:
         dt = min(float(dt_max), 1e-3)
     return dt
+
+
+WALL_M = 1000.0
+
+
+def wall_nodata(dem, nodata=-9999.0, valid=None):
+    """(dem with every no-data cell raised to a wall, valid mask).
+
+    A no-data cell must not take water. Left at -9999 it is a 10 km deep pit
+    that the volume tables fill and the step chases. The wall is WALL_M above
+    the highest valid cell, so no face into it ever opens.
+    """
+    dem = np.array(dem, dtype=np.float64, copy=True)
+    ok = np.isfinite(dem) & ~np.isclose(dem, nodata, atol=1e-4)
+    if valid is not None:
+        ok &= np.asarray(valid, bool)
+    if not ok.any():
+        raise ValueError("the DEM has no valid cells")
+    dem[~ok] = float(dem[ok].max()) + WALL_M
+    return dem, ok
+
+
+def free_edge_outflow(eta, qfree, tables, free, n, dt):
+    """Drain the FREE edges. Returns the volume that left the grid (m3).
+
+    Same edge as HYB and LISFLOOD-FP's acceleration solver with no slope given:
+    the previous edge discharge and the water-surface slope to the inner
+    neighbour are both taken as outward, so the edge only ever drains. The
+    depth is the cell's mean depth (volume / dx^2), and a cell cannot lose
+    more water than it holds. qfree holds each side's last discharge.
+    """
+    if not free:
+        return 0.0
+    eta = np.asarray(eta)
+    ny, nx = eta.shape
+    dx = float(tables["dx"])
+    zbed = tables["zbed"]
+    n_field = np.broadcast_to(np.asarray(n, float), (ny, nx))
+    out = 0.0
+    for side in sorted(free):
+        if side == "E":
+            cells = [(j, nx - 1) for j in range(ny)]
+            inner = [(j, nx - 2) if nx >= 2 else None for j in range(ny)]
+        elif side == "W":
+            cells = [(j, 0) for j in range(ny)]
+            inner = [(j, 1) if nx >= 2 else None for j in range(ny)]
+        elif side == "S":
+            cells = [(ny - 1, i) for i in range(nx)]
+            inner = [(ny - 2, i) if ny >= 2 else None for i in range(nx)]
+        elif side == "N":
+            cells = [(0, i) for i in range(nx)]
+            inner = [(1, i) if ny >= 2 else None for i in range(nx)]
+        else:
+            continue
+        q_prev = qfree.get(side)
+        if q_prev is None:
+            q_prev = np.zeros(len(cells))
+        q_now = np.zeros(len(cells))
+        for k, ((j, i), nb) in enumerate(zip(cells, inner)):
+            V = cell_volume_ij(float(eta[j, i]), j, i, tables)
+            hc = V / (dx * dx)
+            if not hc > H_DRY:
+                continue
+            e_in = float(eta[nb]) if nb is not None else float(zbed[j, i])
+            hs = min(hc, H_CAP)
+            q0 = abs(float(q_prev[k]))
+            q = (q0 + G * dt * hs * abs(float(eta[j, i]) - e_in) / dx) / (
+                1.0 + G * dt * float(n_field[j, i]) ** 2 * q0 / hs ** (7.0 / 3.0))
+            dV = min(q * dt * dx, V)
+            eta[j, i] = invert_eta_ij(V - dV, j, i, tables)
+            q_now[k] = dV / (dt * dx)
+            out += dV
+        qfree[side] = q_now
+    return out
