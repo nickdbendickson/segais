@@ -1,0 +1,180 @@
+"""Strict LISFLOOD-FP .par subset loader.
+
+Only keywords the hybrid kernel actually uses are accepted.
+Anything else raises immediately so a deck cannot silently drop physics.
+"""
+import os
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ..deck import Deck, Series
+
+
+ALLOWED = {
+    "demfile", "fpfric", "manningfile", "nfile",
+    "inittm_depth", "bcifile", "bci", "bdyfile", "bdy",
+    "sim_time", "simtime", "initial_tstep", "cfl",
+    "massint", "saveint", "startfile", "start",
+    "dirroot", "resroot", "physicalinflow", "1dfriction",
+}
+
+
+def _read_par(path: str | Path) -> dict[str, Any]:
+    par: dict[str, Any] = {}
+    with open(path) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            key = parts[0].lower()
+            if key not in ALLOWED:
+                raise ValueError(
+                    f"unsupported .par keyword '{parts[0]}' "
+                    f"(Segais accepts only {sorted(ALLOWED)})"
+                )
+            if len(parts) == 1:
+                par[key] = True
+            elif len(parts) == 2:
+                try:
+                    par[key] = float(parts[1]) if "." in parts[1] else parts[1]
+                except ValueError:
+                    par[key] = parts[1]
+            else:
+                par[key] = parts[1:]
+    return par
+
+
+def _read_asc(path: str | Path) -> tuple[np.ndarray, float, float, float, float]:
+    """Minimal ASCII grid reader (ncols/nrows/xllcorner/yllcorner/cellsize/NODATA)."""
+    with open(path) as f:
+        header = {}
+        for _ in range(6):
+            k, v = f.readline().split()
+            header[k.lower()] = float(v) if "." in v or "e" in v.lower() else int(v)
+        data = np.loadtxt(f)
+    ny, nx = int(header["nrows"]), int(header["ncols"])
+    if data.shape != (ny, nx):
+        data = data.reshape(ny, nx)
+    return (
+        data.astype(np.float64),
+        float(header.get("xllcorner", header.get("xllcenter", 0))),
+        float(header.get("yllcorner", header.get("yllcenter", 0))),
+        float(header["cellsize"]),
+        float(header.get("nodata_value", -9999)),
+    )
+
+
+def load_par(par_path: str | Path) -> Deck:
+    par_path = Path(par_path)
+    wd = par_path.parent
+    par = _read_par(par_path)
+
+    dem = wd / (par.get("demfile") or "")
+    if not dem.is_file():
+        raise FileNotFoundError(f"DEM not found: {dem}")
+    z, xll, yll, dx, nodata = _read_asc(dem)
+    ny, nx = z.shape
+    valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
+
+    n_def = float(par.get("fpfric", 0.05))
+    n = np.full((ny, nx), n_def, dtype=np.float64)
+    nfile = par.get("manningfile") or par.get("nfile")
+    if nfile:
+        n_arr, *_rest, n_nodata = _read_asc(wd / nfile)
+        good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
+        n = np.where(good, n_arr, n)
+
+    h0 = None
+    start = par.get("startfile") or par.get("start")
+    if start:
+        h_arr, *_rest, h_nodata = _read_asc(wd / start)
+        good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
+        h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
+
+    sources: list[tuple[int, int, Series]] = []
+    free: set[str] = set()
+    bci = par.get("bcifile") or par.get("bci")
+    if bci:
+        free, pts = _read_bci(wd / bci)
+        bdy = par.get("bdyfile") or par.get("bdy")
+        series = _read_bdy(wd / bdy) if bdy else {}
+        ytop = yll + ny * dx
+        for x, y, name in pts:
+            i = int(np.floor((x - xll) / dx))
+            j = int(np.floor((ytop - y) / dx))
+            if not (0 <= i < nx and 0 <= j < ny):
+                raise ValueError(f"source {name} outside DEM")
+            if name not in series:
+                raise ValueError(f"no series '{name}' in .bdy")
+            sources.append((j, i, series[name]))
+
+    sim_time = float(par.get("sim_time", par.get("simtime", 0.0)))
+    return Deck(
+        z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
+        sources=sources, free=free,
+        sim_time=sim_time,
+        initial_tstep=float(par.get("initial_tstep", 10.0)),
+        cfl=float(par.get("cfl", 0.5)),
+        massint=float(par.get("massint", 0.0)),
+        saveint=float(par.get("saveint", sim_time + 10.0)),
+        arr_depth=float(par.get("inittm_depth", 0.0)),
+        physicalinflow=bool(par.get("physicalinflow", False)),
+        fric2d="1dfriction" not in par,
+        dirroot=str(par.get("dirroot", "results")),
+        resroot=str(par.get("resroot", "run")),
+        h0=h0,
+    )
+
+
+def _read_bci(path: Path) -> tuple[set[str], list[tuple[float, float, str]]]:
+    """Return (free_edges, point_sources). FREE lines set the edge; others are QVAR points."""
+    free: set[str] = set()
+    pts: list[tuple[float, float, str]] = []
+    with open(path) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            edge = parts[0].upper()
+            if edge in ("N", "S", "E", "W") and len(parts) >= 2 and parts[1].upper() == "FREE":
+                free.add(edge)
+            elif len(parts) >= 4:
+                try:
+                    x, y = float(parts[0]), float(parts[1])
+                    name = parts[2]
+                    pts.append((x, y, name))
+                except ValueError:
+                    pass
+    return free, pts
+
+
+def _read_bdy(path: Path) -> dict[str, Series]:
+    """Minimal .bdy reader: name, then npoints, then time value pairs."""
+    series: dict[str, Series] = {}
+    with open(path) as f:
+        lines = [ln.split("#", 1)[0].strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
+    i = 0
+    while i < len(lines):
+        name = lines[i]
+        i += 1
+        if i >= len(lines):
+            break
+        try:
+            n = int(lines[i].split()[0])
+        except ValueError:
+            continue
+        i += 1
+        ts, vs = [], []
+        for _ in range(n):
+            if i >= len(lines):
+                break
+            a, b = lines[i].split()[:2]
+            ts.append(float(a))
+            vs.append(float(b))
+            i += 1
+        series[name] = Series(np.asarray(ts), np.asarray(vs))
+    return series
