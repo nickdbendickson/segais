@@ -347,6 +347,9 @@ double core_step(const Config* cp, double dt,
 // Update max depth / speed / arrival rasters and the section-9 diagnostics at time t;
 // return max(sqrt(g h) + |u|) over wet cells (0 when none is wet).
 // Work: Hc (ny*nx, total head), rowmax (ny), rowrise (ny).
+// Section 9 diagnostics look only at water deeper than this (m). Must equal params.H_CHECK.
+static const double H_CHECK = 0.1;
+
 double core_observe(const Config* cp, double t, double arr_depth,
                     const double* z, const uint8_t* valid, const double* h,
                     const double* qx, const double* qy,
@@ -381,7 +384,7 @@ double core_observe(const Config* cp, double t, double arr_depth,
             if (inittm[cc] < 0 && h[cc] > arr_depth) inittm[cc] = t;
             const double frc = vmax(vmax(froude(qW, hW, hv, g), froude(qE, hE, hv, g)),
                                     vmax(froude(qN, hN, hv, g), froude(qS, hS, hv, g)));
-            if (frc > frmax[cc]) frmax[cc] = frc;
+            if (h[cc] > H_CHECK && frc > frmax[cc]) frmax[cc] = frc;
             if (h[cc] > c.h_dry) {
                 const double s = std::sqrt(g * h[cc]) + um;
                 if (s > rm) rm = s;
@@ -397,9 +400,10 @@ double core_observe(const Config* cp, double t, double arr_depth,
             const double q = qx[j * nx1 + k];
             if (q == 0) continue;
             const int L = j * nx + k - 1, R = L + 1;
+            const double hup = q > 0 ? h[L] : h[R];
+            if (!(hup > H_CHECK)) continue;
             const double r = q > 0 ? Hc[R] - Hc[L] : Hc[L] - Hc[R];
             if (r > rr) rr = r;
-            const double hup = q > 0 ? h[L] : h[R];
             if (std::fabs(z[L] - z[R]) > hup) dropx[j * nx1 + k] = 1;
         }
         if (j >= 1) {
@@ -407,9 +411,10 @@ double core_observe(const Config* cp, double t, double arr_depth,
                 const double q = qy[j * nx + i];
                 if (q == 0) continue;
                 const int L = (j - 1) * nx + i, R = j * nx + i;
+                const double hup = q > 0 ? h[L] : h[R];
+                if (!(hup > H_CHECK)) continue;
                 const double r = q > 0 ? Hc[R] - Hc[L] : Hc[L] - Hc[R];
                 if (r > rr) rr = r;
-                const double hup = q > 0 ? h[L] : h[R];
                 if (std::fabs(z[L] - z[R]) > hup) dropy[j * nx + i] = 1;
             }
         }

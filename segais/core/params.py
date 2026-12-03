@@ -19,6 +19,7 @@ CBRT_ITERS = 4      # Newton iterations for the cube root in hf^(7/3) (see READM
 NODATA = -9999.0
 
 # section 9 applicability diagnostics (read-only, never change the solution)
+H_CHECK = 0.1          # section 9 diagnostics look only at water deeper than this (m); cpu.cpp H_CHECK must match
 FR_CHECK = 0.5          # Froude number above which the dropped advection term matters
 FR_AREA_FRAC = 0.05     # verdict: Fr > FR_CHECK on more than this share of the wetted area
 HEAD_RISE_MAX = 0.1     # verdict: total-head rise along the flow above this (m)

@@ -5,12 +5,11 @@
     segais run deck.par --solver nit
     segais run deck.par --solver nit --backend cpu
     segais run deck.toml --solver nit --path
-    segais run deck.par --solver coa     (or coc, coh, acc)
+    segais run deck.par --solver coa     (or acc, coc, coh)
 """
 import argparse
 import json
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -18,65 +17,6 @@ import numpy as np
 
 from .loaders.par import load_par
 from .loaders.toml import load_toml
-
-
-def _toml_to_par(deck, td: Path, out_dir: Path) -> Path:
-    """Write a .par (plus DEM, Manning grid, start depth, .bci and .bdy) that carries every
-    input of a TOML deck, so the HYB and CO engines run it as they would run the .par.
-
-    dirroot is the absolute output folder, so the rasters land next to the TOML deck and
-    not in the temporary folder that holds this .par.
-    """
-    from .kernel.deckio import _write_asc, NODATA
-    valid = deck.valid if deck.valid is not None else np.isfinite(deck.z)
-    _write_asc(str(td / "dem.asc"), np.where(valid, deck.z, NODATA),
-               deck.xll, deck.yll, deck.dx, fmt="%.4f")
-    _write_asc(str(td / "n.asc"), np.asarray(deck.n, float), deck.xll, deck.yll, deck.dx,
-               fmt="%.5f")
-    lines = [
-        "demfile dem.asc",
-        "manningfile n.asc",
-        f"fpfric {float(np.asarray(deck.n).flat[0])}",
-        f"sim_time {float(deck.sim_time)}",
-        f"initial_tstep {float(deck.initial_tstep)}",
-        f"cfl {float(deck.cfl)}",
-        f"inittm_depth {float(deck.arr_depth)}",
-        f"saveint {float(deck.saveint)}",
-        f"dirroot {out_dir.resolve()}",
-        f"resroot {deck.resroot}",
-    ]
-    if deck.massint > 0:
-        lines.append(f"massint {float(deck.massint)}")
-    if deck.h0 is not None and np.any(deck.h0 > 0):
-        _write_asc(str(td / "start.asc"), np.where(valid, deck.h0, 0.0),
-                   deck.xll, deck.yll, deck.dx, fmt="%.4f")
-        lines.append("startfile start.asc")
-    if deck.sources or deck.free:
-        ny, _nx = deck.z.shape
-        ytop = deck.yll + ny * deck.dx
-        bci, bdy = [], ["segais: written from a TOML deck"]
-        for k, (j, i, ser) in enumerate(deck.sources):
-            x = deck.xll + (i + 0.5) * deck.dx
-            y = ytop - (j + 0.5) * deck.dx
-            name = f"src{k}"
-            bci.append(f"P {x:.6f} {y:.6f} QVAR {name}")
-            bdy.append(name)
-            bdy.append(f"{len(ser.times)} seconds")
-            bdy += [f"{float(v)!r} {float(t)!r}" for t, v in zip(ser.times, ser.values)]
-        for side in sorted(deck.free):
-            bci.append(f"{side} -1e30 1e30 FREE")
-        (td / "run.bci").write_text("\n".join(bci) + "\n")
-        lines.append("bcifile run.bci")
-        if deck.sources:
-            (td / "run.bdy").write_text("\n".join(bdy) + "\n")
-            lines.append("bdyfile run.bdy")
-    if deck.physicalinflow:
-        lines.append("physicalinflow")
-    if not deck.fric2d:
-        lines.append("1dfriction")
-    par_path = td / "run.par"
-    par_path.write_text("\n".join(lines) + "\n")
-    return par_path
 
 
 def _apply_deck_overrides(deck, overrides: dict | None):
@@ -124,7 +64,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         nit_step, add_source_volume, depth_from_eta, cell_speed, suggest_dt,
         wall_nodata, free_edge_outflow,
     )
-    from .kernel.deckio import _write_asc, NODATA
+    from .asc import write_asc as _write_asc, NODATA
 
     # No-data cells become walls so they never take water (they used to be -9999 m pits).
     z_coarse, valid = wall_nodata(deck.z, deck.nodata, deck.valid)
@@ -238,46 +178,30 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     return stats
 
 
-def _run_co(solver: str, deck_path: Path, overrides: dict, backend: str) -> dict:
-    """COA / COC / COH / ACC from segais.co. A .toml deck goes through _toml_to_par first."""
-    from .co import run_par as co_run_par
-    from .kernel.deckio import read_par
-    if backend == "numpy":
-        raise SystemExit("the CO solvers have no NumPy path; use --backend auto, cpu, metal or opencl")
-    if deck_path.suffix.lower() == ".toml":
-        deck = load_toml(deck_path, overrides or None)
-        out_dir = deck_path.parent / deck.dirroot
-        with tempfile.TemporaryDirectory() as td:
-            par_path = _toml_to_par(deck, Path(td), out_dir)
-            stats = co_run_par(str(par_path), solver=solver, backend=backend, log=print)
-        _write_stats(out_dir, deck.resroot, stats)
-        return stats
-    if overrides:
-        raise SystemExit("--sim-time/--cfl/... overrides are applied to .toml decks only for "
-                         "the CO solvers; edit the .par instead")
-    stats = co_run_par(str(deck_path), solver=solver, backend=backend, log=print)
-    par = read_par(str(deck_path))
-    d, r = par.get("dirroot"), par.get("resroot")
-    out_dir = deck_path.parent / (d if isinstance(d, str) else "results")
-    _write_stats(out_dir, (r if isinstance(r, str) else "run").split()[0], stats)
-    return stats
+def _run_core(solver: str, deck, backend: str, out_dir: Path) -> dict:
+    """ACC / COA / COC / COH / HYB on segais.core (written from the published methods)."""
+    from .core import run_deck
+    return run_deck(deck, solver, backend=backend, out_dir=out_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="segais", description="Segais hybrid flood solver")
+    p = argparse.ArgumentParser(prog="segais", description="Segais flood solvers")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="run a deck")
     run.add_argument("deck", help=".par or .toml file")
     run.add_argument("--solver", default="hyb",
-                     choices=["hyb", "nit", "coa", "coc", "coh", "acc"],
-                     help="hyb (default), nit (Nithila subgrid reference), "
-                          "coa/coc/coh (Boann 8.3.8 CO solvers) or acc (their reference)")
+                     choices=["hyb", "nit", "acc", "coa", "coc", "coh"],
+                     help="hyb (default, Froude-switched convection), acc (local inertial), "
+                          "coa (adaptive theta), coc (damped convection), coh (both), "
+                          "or nit (subgrid reference)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: use 4-connected flood-fill for face area")
     run.add_argument("--backend", default="auto",
-                     choices=["auto", "numpy", "cpu", "metal", "opencl"],
-                     help="auto (compiled CPU when it builds), numpy, cpu, or metal")
+                     choices=["auto", "numpy", "cpu"],
+                     help="auto (compiled CPU when it builds, else NumPy), numpy or cpu")
+    run.add_argument("--theta", type=float,
+                     help="weighting factor for acc/coc/hyb (default 0.7; 1 = no weighting)")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)
@@ -298,41 +222,25 @@ def main(argv: list[str] | None = None) -> int:
             }.items() if v is not None
         }
         deck_path = Path(args.deck)
-        if args.backend == "metal" and args.solver in ("hyb", "nit"):
-            print("warning: the HYB Metal kernels have never been compiled or run on a Mac "
-                  "GPU; NIT has no Metal path. Check the result against --backend cpu.",
-                  file=sys.stderr)
+        if deck_path.suffix.lower() == ".toml":
+            deck = load_toml(deck_path, overrides or None)
+        else:
+            deck = _apply_deck_overrides(load_par(deck_path), overrides)
+        if args.theta is not None:
+            deck.theta = float(args.theta)
+        out_dir = deck_path.parent / deck.dirroot
 
         if args.solver == "nit":
-            if deck_path.suffix.lower() == ".toml":
-                deck = load_toml(deck_path, overrides or None)
-            else:
-                deck = _apply_deck_overrides(load_par(deck_path), overrides)
-            out_dir = deck_path.parent / deck.dirroot
             stats = _run_nit_ref(
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,
             )
             _write_stats(out_dir, deck.resroot, stats)
-        elif args.solver in ("coa", "coc", "coh", "acc"):
-            stats = _run_co(args.solver, deck_path, overrides, args.backend)
         else:
-            from .kernel.engine_hyb import run_par
-            from .kernel.deckio import read_par
-            if deck_path.suffix.lower() == ".toml":
-                deck = load_toml(deck_path, overrides or None)
-                out_dir = deck_path.parent / deck.dirroot
-                with tempfile.TemporaryDirectory() as td:
-                    par_path = _toml_to_par(deck, Path(td), out_dir)
-                    stats = run_par(str(par_path), backend=args.backend)
-                _write_stats(out_dir, deck.resroot, stats)
-            else:
-                stats = run_par(str(deck_path), backend=args.backend)
-                par = read_par(str(deck_path))
-                d = par.get("dirroot")
-                r = par.get("resroot")
-                out_dir = deck_path.parent / (d if isinstance(d, str) else "results")
-                resroot = r if isinstance(r, str) else "run"
-                _write_stats(out_dir, resroot.split()[0], stats)
+            stats = _run_core(args.solver, deck, args.backend, out_dir)
+            verdict = (stats.get("lia_check") or {}).get("verdict")
+            if verdict and verdict != "ok":
+                print(f"note: {verdict}: " + "; ".join(stats["lia_check"].get("reasons", [])),
+                      file=sys.stderr)
 
         print(f"finished: {stats.get('steps', '?')} steps, "
               f"wall {stats.get('wall_s', 0):.1f} s, "

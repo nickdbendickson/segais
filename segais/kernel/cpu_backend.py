@@ -1,23 +1,20 @@
-"""Multi-core CPU backend for Segais HYB kernels.
-
-Compiles cpu_kernels_hyb.cpp (which includes kernels_hyb.metal) with the system
-C++ compiler and OpenMP when available. Respects DAMSAFETY_MF_THREADS.
+"""Compile and cache Segais's C++ kernels (segais.core, NIT) with the system C++ compiler,
+with OpenMP when it is available. Respects SEGAIS_THREADS (DAMSAFETY_MF_THREADS still works).
 """
-import ctypes
 import hashlib
 import os
 import platform
 import subprocess
 import sys
 
-import numpy as np
 
-from .backends import BackendError, Spec
+class BackendError(RuntimeError):
+    """A compiled backend could not be built or loaded."""
 
 
 def threads_wanted() -> int:
-    """DAMSAFETY_MF_THREADS=N caps cores; unset uses os.cpu_count()."""
-    v = os.environ.get("DAMSAFETY_MF_THREADS", "").strip()
+    """SEGAIS_THREADS=N (or the older DAMSAFETY_MF_THREADS) caps cores; unset uses all."""
+    v = (os.environ.get("SEGAIS_THREADS") or os.environ.get("DAMSAFETY_MF_THREADS") or "").strip()
     if v:
         try:
             return max(1, int(v))
@@ -100,57 +97,3 @@ def compile_cached(tag: str, main_source: str, hashed: list, log=None) -> str:
     if not cflags and log:
         log(f"{tag} CPU: no OpenMP found for {cxx}; the library runs on one core")
     return out
-
-
-def build_hyb_cpu(spec: Spec, log=None) -> str:
-    """Compile the HYB CPU library; return path to the .so/.dylib. Cached by source hash."""
-    here = os.path.dirname(os.path.abspath(spec.cpu_source))
-    hashed = [spec.cpu_source, os.path.join(here, "mf_shim.h")]
-    hashed += list(getattr(spec, "extra_sources", ()) or ())
-    metal = getattr(spec, "kernel_source", None) or getattr(spec, "metal_source", None)
-    if metal:
-        hashed.append(metal)
-    return compile_cached("hyb", spec.cpu_source, hashed, log)
-
-
-class HybCpuBackend:
-    """ctypes wrapper around the compiled HYB CPU library (OpenMP multi-core)."""
-
-    kind = "cpu"
-
-    def __init__(self, spec: Spec, log=None):
-        self.spec = spec
-        self.path = build_hyb_cpu(spec, log)
-        self.lib = ctypes.CDLL(self.path)
-        self.lib.mf_run_batch.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(spec.params_cls),
-            ctypes.c_int,
-        ]
-        self.lib.mf_run_batch.restype = ctypes.c_int
-        if hasattr(self.lib, "mf_threads"):
-            self.lib.mf_threads.argtypes = [ctypes.c_int]
-            self.lib.mf_threads.restype = ctypes.c_int
-            self.threads = max(1, int(self.lib.mf_threads(threads_wanted())))
-        else:
-            self.threads = threads_wanted()
-        self.device = f"CPU ({self.threads} cores, C++ OpenMP)"
-        self.arrays: dict[str, np.ndarray] = {}
-
-    def allocate(self, layout):
-        """layout: [(name, dtype, count)] -> dict of arrays."""
-        self.arrays = {}
-        for name, dtype, count in layout:
-            self.arrays[name] = np.zeros(count, dtype=dtype)
-        return self.arrays
-
-    def run_batch(self, params, nsteps: int):
-        """Run nsteps. Pointer table is passed to the compiled entry point."""
-        ptrs = (ctypes.c_void_p * len(self.arrays))(
-            *[a.ctypes.data_as(ctypes.c_void_p) for a in self.arrays.values()]
-        )
-        self.lib.mf_run_batch(ptrs, ctypes.byref(params), int(nsteps))
-
-    def close(self):
-        """Release the host arrays. The shared library stays loaded."""
-        self.arrays = {}

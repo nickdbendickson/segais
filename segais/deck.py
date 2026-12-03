@@ -32,6 +32,7 @@ class Deck:
     sim_time: float = 0.0
     initial_tstep: float = 10.0
     cfl: float = 0.5
+    theta: float | None = None             # weighting factor (acc/coc/hyb); None = 0.7
     massint: float = 0.0
     saveint: float = 0.0
     arr_depth: float = 0.0                 # inittm_depth

@@ -168,3 +168,22 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
       the steepest bed slope next to it (floored at 1e-4), critical depth) at the source's peak q.
     - "Wetted area" is the cells whose max depth exceeded 1 mm.
     - `front_speed_ratio` is `null` when no cell was wetted after t = 0.
+    - Integration change: the Froude, head-rise and drop checks only look at water deeper than
+      `H_CHECK` = 0.1 m (`params.H_CHECK`, mirrored in `cpu.cpp`). Thin films just over 1 cm
+      otherwise put Fr > 0.5 on 76–95 % of any bumpy-bed run.
+    - `drop_faces` is reported but does not set the verdict. On a coarse grid every face of a
+      steep smooth slope steps more than a shallow flow depth, which is not the bed
+      discontinuity [C19]'s limit is about (1,500+ faces on a 4 % slope at 10 m).
+
+## Known limits (from the tests)
+
+- The Stoker middle state depends on theta. The q-form momentum equation with
+  `hf = max(eta) - max(z)` is not conservative across a shock: COC gives 0.25 / 0.41 / 0.47 / 0.51 m
+  at theta 0.5 / 0.7 / 0.9 / 1.0 against an exact 0.396 m. ACC without convection gives 0.63 m.
+- HYB's Froude ramp can settle on a sub-critical middle state (h ~0.53 m where the exact Fr is 1.18).
+  Less convection keeps Fr low.
+- A FREE edge does not drain a flat lake at rest (the ghost slope is zero). It needs a bed or surface
+  slope toward the edge.
+- `front_speed_ratio` is the fastest front speed, so an early transient sets it. Read it alongside
+  the Ritter lag (40–69 % behind the exact front at 40 s).
+- On steep (>3 %) supercritical releases ACC/COC are unstable and the verdict says so: use FV1.

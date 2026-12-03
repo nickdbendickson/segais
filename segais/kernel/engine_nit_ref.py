@@ -262,7 +262,7 @@ def wall_nodata(dem, nodata=-9999.0, valid=None):
 def free_edge_outflow(eta, qfree, tables, free, n, dt):
     """Drain the FREE edges. Returns the volume that left the grid (m3).
 
-    Same edge as HYB and LISFLOOD-FP's acceleration solver with no slope given:
+    The FREE edge of segais.core (method spec section 6):
     the previous edge discharge and the water-surface slope to the inner
     neighbour are both taken as outward, so the edge only ever drains. The
     depth is the cell's mean depth (volume / dx^2), and a cell cannot lose

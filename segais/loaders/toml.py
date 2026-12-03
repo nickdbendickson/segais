@@ -78,6 +78,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         sim_time=sim_time,
         initial_tstep=float(time.get("initial_tstep", 10.0)),
         cfl=float(time.get("cfl", 0.5)),
+        theta=float(time["theta"]) if "theta" in time else None,
         massint=float(time.get("massint", 0.0)),
         saveint=float(out.get("saveint", sim_time + 10.0)),
         arr_depth=float(domain.get("arrival_depth", 0.0)),

@@ -272,8 +272,9 @@ def lia_check(grid, track, h0, sources):
         reasons.append(f"Fr > {P.FR_CHECK} on {100.0 * fr_area / wetted:.1f}% of the wetted area")
     if head > P.HEAD_RISE_MAX:
         reasons.append(f"total head rose {head:.3f} m along the flow")
-    if drops > 0:
-        reasons.append(f"{drops} bed drop face(s) higher than the upstream depth were crossed")
+    # drop_faces is reported but does not set the verdict: on a coarse grid every face of a
+    # steep smooth slope steps more than a shallow flow depth, which is not the bed
+    # discontinuity the drop limit is about.
     return {
         "max_face_froude": float(track.frmax[valid].max()) if valid.any() else 0.0,
         "wet_area_fr_gt_0_5_m2": fr_area,

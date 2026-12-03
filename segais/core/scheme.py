@@ -15,7 +15,7 @@ The y faces call the same routines with transposed views.
 """
 import numpy as np
 
-from .params import (CBRT_ITERS, CONV_CAP, FR_HIGH, FR_LOW, G, H_DRY, H_MAX, H_RAMP, H_VEL,
+from .params import (H_CHECK, CBRT_ITERS, CONV_CAP, FR_HIGH, FR_LOW, G, H_DRY, H_MAX, H_RAMP, H_VEL,
                      RAMP_DEPTH, RAMP_FROUDE, RAMP_NONE, THETA_ADAPTIVE)
 
 
@@ -276,9 +276,9 @@ def face_speeds(h, eta, z, valid, qx, qy):
 
 def _face_diag(q, hL, hR, zL, zR, HL, HR):
     """Head rise in the flow direction and bed-drop flag on interior faces (section 9)."""
-    flow = q != 0
-    rise = np.where(flow, np.where(q > 0, HR - HL, HL - HR), 0.0)
     hup = np.where(q > 0, hL, hR)
+    flow = (q != 0) & (hup > H_CHECK)       # thin films are left out: they trip every check
+    rise = np.where(flow, np.where(q > 0, HR - HL, HL - HR), 0.0)
     drop = flow & (np.abs(zL - zR) > hup)
     return (float(rise.max()) if rise.size else 0.0), drop
 
@@ -305,7 +305,7 @@ def observe(grid, h, qx, qy, t, track):
 
     # section 9 diagnostics
     frc = vmax(vmax(frx[:, :-1], frx[:, 1:]), vmax(fry[:-1, :], fry[1:, :]))
-    track.frmax[...] = np.where(valid & (frc > track.frmax), frc, track.frmax)
+    track.frmax[...] = np.where(valid & (h > H_CHECK) & (frc > track.frmax), frc, track.frmax)
     H = eta + vel * vel / (2.0 * G)
     rx, dx_ = _face_diag(qx[:, 1:-1], h[:, :-1], h[:, 1:], z[:, :-1], z[:, 1:], H[:, :-1], H[:, 1:])
     ry, dy_ = _face_diag(qy[1:-1, :], h[:-1, :], h[1:, :], z[:-1, :], z[1:, :], H[:-1, :], H[1:, :])

@@ -1,36 +1,20 @@
 # segais/kernel
 
-Compiled HYB (Froude-switched local-inertial / convective) kernels, copied unchanged from
-DWR_Plugins branch `swe/hyb-compiled`, commit `8a5a2de5` (Boann 8.4.0),
-`DamSafety_Core/boann/hydro/`.
+The NIT subgrid reference solver and the shared build helper. The local-inertial solvers
+(ACC, COA, COC, COH, HYB) live in `segais/core/`.
 
 | File | What it is |
 |---|---|
-| `kernels_hyb.metal` | Single kernel source for the HYB scheme (one GPU thread per cell/face, row-wise time-step reduction). Metal path written but never compiled or run. |
-| `cpu_kernels_hyb.cpp` | CPU (C++) build of `kernels_hyb.metal`, compiled with the system C++ compiler at first use. |
-| `cpu_kernels_hyb_f32.cpp` | Float-precision wrapper around `cpu_kernels_hyb.cpp` that mirrors Metal's float arithmetic for testing. |
-| `hyb_backend.py` | Backend spec (`HYB_SPEC`) tying the kernel and CPU sources together and dispatching them. |
-| `engine_hyb.py` | HYB solver driver: NumPy reference, compiled-backend path, depth-cutoff CFL, checkpoints and outputs. |
 | `nit_tables.py` | Exact Nithila-style volume and common-edge face-area tables (paper Eqs. 10–11). |
-| `engine_nit_ref.py` | Minimal NumPy reference local-inertial step that uses the Nithila tables. |
-| `nit_connectivity.py` | Minimal face filter: zero the face if the higher sill blocks both sides. |
-| `backends.py` / `deckio.py` | Local adapters so the HYB kernels can be imported without the full Boann tree. |
+| `engine_nit_ref.py` | NumPy reference local-inertial step on the Nithila tables, plus no-data walls, FREE edges and the positivity limiter. |
+| `nit_connectivity.py` | Face filter (higher sill) and the optional 4-connected path-traced face area. |
+| `cpu_kernels_nit.cpp`, `nit_backend.py` | OpenMP C++ build of the higher-sill NIT step, bit-identical to the NumPy step. |
+| `cpu_backend.py` | `compile_cached`: compiles a C++ kernel once per source, compiler and flags into `~/.cache/segais`, and finds OpenMP (Homebrew libomp on a Mac). |
+| `NIT_BASELINE.md` | The frozen NIT reference formulation. |
 
-## Solver selection
+`segais run deck --solver nit` (`--backend auto|cpu|numpy`, `--path` for path-traced faces on NumPy).
+Writes `run.max`, `run.maxVc` and `run.stats.json`. `r=1` is plain local-inertial on the DEM; a
+TOML deck can give `domain.dem_fine` and `domain.r` for the subgrid.
 
-`segais run --solver hyb|nit` (default `hyb`).
-
-- **HYB** — production path. Compiled kernels (CPU OpenMP + Metal), face-depth CFL (1 cm floor), Absaraka-ready. Froude-switched blend (FR_LOW=0.25, FR_HIGH=0.75, fixed θ=0.7).
-- **NIT** — subgrid reference. Exact volume/face tables, optional fine DEM + coarsening factor `r` via TOML (`domain.dem_fine`, `domain.r`). `--backend auto` uses the OpenMP CPU kernel (higher-sill); `--path` stays on NumPy. A `.par` inflow (`P … QVAR` and value-then-time `.bdy`) is added as volume. The step is `cfl * dx / max(sqrt(gh), face speed)`. Writes `run.max` and `run.maxVc`. `r=1` is plain local-inertial on the DEM.
-
-Example: `segais/examples/nit_fine_dem.toml` (r=2 channel).
-
-## Remaining optional steps
-
-- **Polynomial fits** — paper uses 2nd/3rd-degree fits for face area vs elevation and elevation vs volume. Exact tables are preferred for auditability; a poly option can be added later for paper-faithful comparison.
-- **Compiled NIT path** — the higher-sill step has an OpenMP CPU kernel (`cpu_kernels_nit.cpp`). Metal is not started. Path-traced faces stay on the NumPy reference.
-- **Full path-tracing connectivity** — the current filter is a conservative higher-sill test; a true connected-component check inside each coarse cell is optional.
-
-## Standalone status
-
-`backends.py` and `deckio.py` are local adapters. The HYB CPU build compiles `cpu_kernels_hyb.cpp` with `mf_shim.h` in this folder. The NumPy reference paths for both solvers run without a compiler.
+Remaining optional steps: polynomial fits (paper form), a Metal build, and a full connected-component
+check inside each coarse cell.
