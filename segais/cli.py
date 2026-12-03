@@ -2,11 +2,13 @@
 
     segais run deck.par
     segais run deck.toml --sim-time 86400 --cfl 0.4
-    segais run deck.toml --solver nit
-    segais run deck.toml --solver nit --backend cpu
+    segais run deck.par --solver nit
+    segais run deck.par --solver nit --backend cpu
     segais run deck.toml --solver nit --path
 """
 import argparse
+import json
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -41,16 +43,51 @@ def _toml_to_par(deck, td: Path) -> Path:
     return par_path
 
 
-def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str = "numpy"):
+def _apply_deck_overrides(deck, overrides: dict | None):
+    if not overrides:
+        return deck
+    if "sim_time" in overrides:
+        deck.sim_time = float(overrides["sim_time"])
+    if "cfl" in overrides:
+        deck.cfl = float(overrides["cfl"])
+    if "initial_tstep" in overrides:
+        deck.initial_tstep = float(overrides["initial_tstep"])
+    if "arrival_depth" in overrides:
+        deck.arr_depth = float(overrides["arrival_depth"])
+    if "saveint" in overrides:
+        deck.saveint = float(overrides["saveint"])
+    if "roughness" in overrides:
+        deck.n = np.full_like(deck.n, float(overrides["roughness"]), dtype=np.float64)
+    return deck
+
+
+def _write_stats(directory: Path, resroot: str, stats: dict) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    clean = {}
+    for k, v in stats.items():
+        if k.startswith("_"):
+            continue
+        if isinstance(v, (np.floating, np.integer)):
+            v = v.item()
+        clean[k] = v
+    (directory / f"{resroot}.stats.json").write_text(json.dumps(clean, indent=2) + "\n")
+
+
+def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str = "auto",
+                 out_dir: Path | None = None):
     """NIT reference path. Uses fine DEM + r when present; otherwise r=1.
 
-    path=True selects the 4-connected flood-fill face area.
-    backend="cpu" uses the compiled OpenMP kernel (higher-sill only).
-    Deck roughness and point sources are applied. Mass error is
-    V_final - V_initial - volume added by sources.
+    path=True selects the 4-connected flood-fill face area (NumPy only).
+    backend "auto" or "cpu" uses the compiled OpenMP kernel (higher-sill only).
+    Point sources come from the deck (.bci / .bdy). The step is
+    cfl * dx / max(sqrt(gh), face speed), held to the next hydrograph time.
+    Writes <resroot>.max (depth) and <resroot>.maxVc (faster-face speed).
     """
     from .kernel.nit_tables import build_tables, cell_volume
-    from .kernel.engine_nit_ref import nit_step, add_source_volume
+    from .kernel.engine_nit_ref import (
+        nit_step, add_source_volume, depth_from_eta, cell_speed, suggest_dt,
+    )
+    from .kernel.deckio import _write_asc, NODATA
 
     if deck.z_fine is not None and deck.r > 1:
         tables = build_tables(deck.z_fine, r=deck.r, dx_fine=deck.dx_fine)
@@ -68,37 +105,81 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     ny, nx = eta.shape
     qx = np.zeros((ny, nx + 1))
     qy = np.zeros((ny + 1, nx))
-    dt = dt or min(deck.initial_tstep, 1.0)
-    use_cpu = backend == "cpu" and not path
+    h = depth_from_eta(eta, tables)
+    h_max = h.copy()
+    vel_max = np.zeros_like(h)
+    use_cpu = backend in ("cpu", "auto") and not path
+    cpu_note = None
     if use_cpu:
-        from .kernel.nit_backend import nit_step_cpu
+        try:
+            from .kernel.nit_backend import nit_step_cpu
+        except Exception as e:
+            if backend == "cpu":
+                raise
+            use_cpu = False
+            cpu_note = str(e)
     V0 = float(np.sum(cell_volume(eta, tables)))
     vol_in = 0.0
     t0 = time.perf_counter()
     t = 0.0
     steps = 0
+    dt_max = float(dt if dt is not None else deck.initial_tstep)
+    if not dt_max > 0.0:
+        raise ValueError(f"initial_tstep must be positive (got {dt_max})")
+    cfl = float(deck.cfl if deck.cfl > 0.0 else 0.7)
+    last_dt = dt_max
+    min_dt = dt_max
     while t < deck.sim_time - 1e-12:
-        step = min(dt, deck.sim_time - t)
+        step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources)
+        step = min(step, deck.sim_time - t)
         if deck.physicalinflow and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
-        if use_cpu:
-            eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field)
-        else:
+        try:
+            if use_cpu:
+                eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field)
+            else:
+                eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path)
+        except Exception as e:
+            if backend != "auto" or not use_cpu:
+                raise
+            use_cpu = False
+            cpu_note = str(e)
             eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path)
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
+        h = depth_from_eta(eta, tables)
+        h_max = np.maximum(h_max, h)
+        vel_max = np.maximum(vel_max, cell_speed(eta, qx, qy, tables))
         t += step
         steps += 1
-        if steps > 100000:
-            break
+        last_dt = step
+        min_dt = min(min_dt, step)
     wall = time.perf_counter() - t0
     V1 = float(np.sum(cell_volume(eta, tables)))
-    return {
+    valid = deck.valid if deck.valid is not None else np.ones(eta.shape, dtype=bool)
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        root = str(out_dir / deck.resroot)
+        _write_asc(root + ".max", np.where(valid, h_max, NODATA), deck.xll, deck.yll, deck.dx)
+        _write_asc(root + ".maxVc", np.where(valid, vel_max, NODATA), deck.xll, deck.yll, deck.dx)
+    which = "cpu" if use_cpu else "numpy"
+    stats = {
         "steps": steps,
         "wall_s": wall,
         "mass_error_m3": V1 - V0 - vol_in,
         "final_volume": V1,
+        "vol_in_m3": vol_in,
+        "max_depth_m": float(np.nanmax(h_max)) if h_max.size else 0.0,
+        "max_velocity_mps": float(np.nanmax(vel_max)) if vel_max.size else 0.0,
+        "min_dt_s": min_dt if steps else None,
+        "last_dt_s": last_dt if steps else None,
+        "t_end_s": t,
+        "backend": which,
+        "solver": "nit",
     }
+    if cpu_note and which == "numpy" and backend == "auto":
+        stats["backend_note"] = cpu_note
+    return stats
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -112,9 +193,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="hyb (default) or nit (Nithila subgrid reference)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: use 4-connected flood-fill for face area")
-    run.add_argument("--backend", default="numpy",
-                     choices=["numpy", "auto", "cpu", "metal"],
-                     help="numpy (reference) or cpu (compiled NIT / HYB)")
+    run.add_argument("--backend", default="auto",
+                     choices=["auto", "numpy", "cpu", "metal"],
+                     help="auto (compiled CPU when it builds), numpy, cpu, or metal")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)
@@ -140,21 +221,36 @@ def main(argv: list[str] | None = None) -> int:
             if deck_path.suffix.lower() == ".toml":
                 deck = load_toml(deck_path, overrides or None)
             else:
-                deck = load_par(deck_path)
-            stats = _run_nit_ref(deck, path=args.path, backend=args.backend)
+                deck = _apply_deck_overrides(load_par(deck_path), overrides)
+            out_dir = deck_path.parent / deck.dirroot
+            stats = _run_nit_ref(
+                deck, path=args.path, backend=args.backend, out_dir=out_dir,
+            )
+            _write_stats(out_dir, deck.resroot, stats)
         else:
             from .kernel.engine_hyb import run_par
+            from .kernel.deckio import read_par
             if deck_path.suffix.lower() == ".toml":
                 deck = load_toml(deck_path, overrides or None)
                 with tempfile.TemporaryDirectory() as td:
                     par_path = _toml_to_par(deck, Path(td))
                     stats = run_par(str(par_path), backend=args.backend)
+                _write_stats(deck_path.parent / deck.dirroot, deck.resroot, stats)
             else:
                 stats = run_par(str(deck_path), backend=args.backend)
+                par = read_par(str(deck_path))
+                d = par.get("dirroot")
+                r = par.get("resroot")
+                out_dir = deck_path.parent / (d if isinstance(d, str) else "results")
+                resroot = r if isinstance(r, str) else "run"
+                _write_stats(out_dir, resroot.split()[0], stats)
 
         print(f"finished: {stats.get('steps', '?')} steps, "
               f"wall {stats.get('wall_s', 0):.1f} s, "
-              f"mass_error {stats.get('mass_error_m3', 0):.3g} m3")
+              f"mass_error {stats.get('mass_error_m3', 0):.3g} m3"
+              + (f", max depth {stats['max_depth_m']:.3f} m" if "max_depth_m" in stats else "")
+              + (f", backend {stats.get('backend')}" if stats.get("backend") else ""),
+              file=sys.stdout)
     return 0
 
 

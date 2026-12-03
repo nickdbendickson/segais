@@ -1,5 +1,6 @@
 """Smoke test: .par and .toml loaders produce the same Deck."""
 import tempfile
+import json
 from pathlib import Path
 
 import numpy as np
@@ -66,5 +67,64 @@ def test_par_and_toml_agree():
         print("PASS: .par and .toml produce identical Deck")
 
 
+def test_lisflood_qvar_inflow_and_ignored_keywords():
+    """Absaraka's .bci/.bdy form: P QVAR, value-then-time, and the four keywords
+    the strict loader used to reject."""
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        dem = np.zeros((2, 2))
+        _write_asc(td / "dem.asc", dem, dx=30.0)
+        (td / "in.bdy").write_text(
+            "comment\n"
+            "breach\n"
+            "2 seconds\n"
+            "4.0 0\n"
+            "4.0 10\n"
+        )
+        (td / "in.bci").write_text(
+            "P 15 45 QVAR breach\n"
+            "E 0 60 FREE\n"
+        )
+        (td / "run.par").write_text(
+            "demfile dem.asc\n"
+            "bcifile in.bci\n"
+            "bdyfile in.bdy\n"
+            "fpfric 0.035\n"
+            "sim_time 10\n"
+            "initial_tstep 5\n"
+            "cfl 0.5\n"
+            "acceleration\n"
+            "hazard\n"
+            "elevoff 0\n"
+            "depthoff 0\n"
+            "dirroot results\n"
+            "resroot run\n"
+        )
+        d = load_par(td / "run.par")
+        assert d.free == {"E"}
+        assert len(d.sources) == 1
+        j, i, series = d.sources[0]
+        # ytop = 60, y = 45 -> row 0; x = 15 -> col 0
+        assert (j, i) == (0, 0)
+        assert abs(float(series.values[0]) - 4.0) < 1e-12
+        assert abs(float(series.times[1]) - 10.0) < 1e-12
+        assert abs(float(d.n[0, 0]) - 0.035) < 1e-12
+
+        from segais.cli import main
+        rc = main(["run", str(td / "run.par"), "--solver", "nit", "--backend", "numpy"])
+        assert rc == 0
+        mx = (td / "results" / "run.max").read_text().splitlines()
+        assert any(line.startswith("ncols") for line in mx)
+        body = np.loadtxt(td / "results" / "run.max", skiprows=6)
+        assert float(body.max()) > 0.0
+        assert (td / "results" / "run.maxVc").is_file()
+        stats = json.loads((td / "results" / "run.stats.json").read_text())
+        assert stats["vol_in_m3"] > 0.0
+        assert stats["max_depth_m"] > 0.0
+        assert stats["steps"] >= 2
+        print("PASS: QVAR inflow wets the cell and writes run.max")
+
+
 if __name__ == "__main__":
     test_par_and_toml_agree()
+    test_lisflood_qvar_inflow_and_ignored_keywords()

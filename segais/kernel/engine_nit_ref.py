@@ -130,3 +130,77 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
             V_new = max(V_old + dV, 0.0)
             eta_new[j, i] = invert_eta_ij(V_new, j, i, tables)
     return eta_new, qx_new, qy_new
+
+
+H_DRY = 1e-3
+H_VEL = 0.01
+H_CAP = 10.0
+
+
+def depth_from_eta(eta, tables):
+    """Depth above the lowest sub-cell. On r=1 that is the DEM bed."""
+    return np.maximum(np.asarray(eta, float) - tables["zbed"], 0.0)
+
+
+def cell_speed(eta, qx, qy, tables):
+    """Faster-face speed, q / flow depth. Faces shallower than 1 cm are 0.
+
+    Same publication rule as HYB maxVc: a thin face cannot publish a large
+    velocity, and a cell takes the faster of its two faces on each axis.
+    """
+    eta = np.asarray(eta, float)
+    dx = float(tables["dx"])
+    dx_fine = float(tables["dx_fine"])
+    ny, nx = eta.shape
+    vx = np.zeros((ny, nx))
+    vy = np.zeros((ny, nx))
+
+    def _axis(el, er, faces, q):
+        eta_f = np.maximum(el, er)
+        zmax = faces.max(axis=-1)
+        blocked = (zmax >= el) & (zmax >= er)
+        h = np.maximum(eta_f[..., None] - faces, 0.0).sum(axis=-1) * dx_fine / dx
+        h = np.where(blocked, 0.0, h)
+        hf = np.minimum(h, H_CAP)
+        out = np.zeros(q.shape, dtype=np.float64)
+        np.divide(np.abs(q), hf, out=out, where=h >= H_VEL)
+        return out
+
+    if nx > 1:
+        v = _axis(eta[:, :-1], eta[:, 1:], tables["faces_x"][:, 1:-1, :], qx[:, 1:-1])
+        vx[:, :-1] = np.maximum(vx[:, :-1], v)
+        vx[:, 1:] = np.maximum(vx[:, 1:], v)
+    if ny > 1:
+        v = _axis(eta[:-1, :], eta[1:, :], tables["faces_y"][1:-1, :, :], qy[1:-1, :])
+        vy[:-1, :] = np.maximum(vy[:-1, :], v)
+        vy[1:, :] = np.maximum(vy[1:, :], v)
+    return np.hypot(vx, vy)
+
+
+def _series_times(series):
+    if hasattr(series, "times"):
+        return np.asarray(series.times, float)
+    return np.asarray(series[0], float)
+
+
+def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources):
+    """Local-inertial step: cfl * dx / max(sqrt(gh), face speed), and not past
+    the next hydrograph ordinate. A dry grid uses dt_max.
+    """
+    h = depth_from_eta(eta, tables)
+    hmax = float(h.max()) if h.size else 0.0
+    signal = (G * hmax) ** 0.5 if hmax > H_DRY else 0.0
+    if qx is not None and qy is not None and hmax > H_DRY:
+        signal = max(signal, float(cell_speed(eta, qx, qy, tables).max()))
+    dt = float(dt_max)
+    dx = float(tables["dx"])
+    if signal > 1e-9:
+        dt = min(dt, float(cfl) * dx / signal)
+    for item in sources or ():
+        ts = _series_times(item[2])
+        nxt = ts[ts > t + 1e-9]
+        if nxt.size:
+            dt = min(dt, float(nxt[0] - t))
+    if not dt > 0.0:
+        dt = min(float(dt_max), 1e-3)
+    return dt

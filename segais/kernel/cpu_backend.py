@@ -126,3 +126,7 @@ class HybCpuBackend:
             *[a.ctypes.data_as(ctypes.c_void_p) for a in self.arrays.values()]
         )
         self.lib.mf_run_batch(ptrs, ctypes.byref(params), int(nsteps))
+
+    def close(self):
+        """Release the host arrays. The shared library stays loaded."""
+        self.arrays = {}

@@ -19,6 +19,9 @@ ALLOWED = {
     "massint", "saveint", "startfile", "start",
     "dirroot", "resroot", "physicalinflow", "1dfriction",
 }
+# Present on a LISFLOOD / HYB Absaraka deck. They do not change the NIT step:
+# acceleration selects ACC, hazard/elevoff/depthoff only shift published rasters.
+IGNORED = {"acceleration", "hazard", "elevoff", "depthoff"}
 
 
 def _read_par(path: str | Path) -> dict[str, Any]:
@@ -30,10 +33,10 @@ def _read_par(path: str | Path) -> dict[str, Any]:
                 continue
             parts = line.split()
             key = parts[0].lower()
-            if key not in ALLOWED:
+            if key not in ALLOWED and key not in IGNORED:
                 raise ValueError(
                     f"unsupported .par keyword '{parts[0]}' "
-                    f"(Segais accepts only {sorted(ALLOWED)})"
+                    f"(Segais accepts only {sorted(ALLOWED | IGNORED)})"
                 )
             if len(parts) == 1:
                 par[key] = True
@@ -130,7 +133,13 @@ def load_par(par_path: str | Path) -> Deck:
 
 
 def _read_bci(path: Path) -> tuple[set[str], list[tuple[float, float, str]]]:
-    """Return (free_edges, point_sources). FREE lines set the edge; others are QVAR points."""
+    """Return (free_edges, point_sources).
+
+    LISFLOOD form, the one HYB reads and Absaraka writes:
+        P x y QVAR name
+        E x1 x2 FREE
+    A plain `x y name` line is still accepted.
+    """
     free: set[str] = set()
     pts: list[tuple[float, float, str]] = []
     with open(path) as f:
@@ -139,42 +148,50 @@ def _read_bci(path: Path) -> tuple[set[str], list[tuple[float, float, str]]]:
             if not line:
                 continue
             parts = line.split()
-            edge = parts[0].upper()
-            if edge in ("N", "S", "E", "W") and len(parts) >= 2 and parts[1].upper() == "FREE":
-                free.add(edge)
-            elif len(parts) >= 4:
+            k = parts[0].upper()
+            if k in ("N", "S", "E", "W") and any(p.upper() == "FREE" for p in parts[1:4]):
+                free.add(k)
+                continue
+            if k == "P" and len(parts) >= 5 and parts[3].upper() == "QVAR":
+                pts.append((float(parts[1]), float(parts[2]), parts[4]))
+                continue
+            if len(parts) >= 3:
                 try:
                     x, y = float(parts[0]), float(parts[1])
-                    name = parts[2]
-                    pts.append((x, y, name))
                 except ValueError:
-                    pass
+                    continue
+                pts.append((x, y, parts[2]))
     return free, pts
 
 
 def _read_bdy(path: Path) -> dict[str, Series]:
-    """Minimal .bdy reader: name, then npoints, then time value pairs."""
+    """LISFLOOD .bdy, same layout HYB uses.
+
+    Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs.
+    """
     series: dict[str, Series] = {}
     with open(path) as f:
-        lines = [ln.split("#", 1)[0].strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
-    i = 0
+        lines = [ln.strip() for ln in f]
+    i = 1
     while i < len(lines):
         name = lines[i]
         i += 1
-        if i >= len(lines):
-            break
-        try:
-            n = int(lines[i].split()[0])
-        except ValueError:
+        if not name or i >= len(lines):
             continue
+        p = lines[i].split()
         i += 1
+        if not p:
+            continue
+        n = int(float(p[0]))
+        unit = p[1].lower() if len(p) > 1 else "seconds"
+        scale = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}.get(unit, 1.0)
         ts, vs = [], []
         for _ in range(n):
             if i >= len(lines):
                 break
-            a, b = lines[i].split()[:2]
-            ts.append(float(a))
-            vs.append(float(b))
+            v, t = lines[i].split()[:2]
+            vs.append(float(v))
+            ts.append(float(t) * scale)
             i += 1
-        series[name] = Series(np.asarray(ts), np.asarray(vs))
+        series[name] = Series(np.asarray(ts, float), np.asarray(vs, float))
     return series
