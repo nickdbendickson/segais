@@ -32,8 +32,9 @@ def load_library(log=None):
     global _LIB
     if _LIB is not None:
         return _LIB
-    from segais.kernel.cpu_backend import compile_cached
+    from segais.kernel.cpu_backend import compile_cached, passive_openmp
     path = compile_cached("core", _SRC, [_SRC], log)
+    passive_openmp()
     lib = ctypes.CDLL(path)
     lib.core_threads.argtypes = [ctypes.c_int]
     lib.core_threads.restype = ctypes.c_int
@@ -44,8 +45,8 @@ def load_library(log=None):
                               _d, _d, _u8, _d, _d, _u8, _d]
     lib.core_step.restype = ctypes.c_double
     lib.core_observe.argtypes = [ctypes.POINTER(Config), ctypes.c_double, ctypes.c_double,
-                                 _d, _u8, _d, _d, _d, _d, _d, _d, _d, _d, _d, _u8, _u8,
-                                 _d, _u8, _u8, _d, _d, _d, _d]
+                                 _d, _u8, _d, _d, _d, _d, _d, _d, _d, _d, _d, _d, _u8, _u8,
+                                 _d, _u8, _u8, _d, _d, _d]
     lib.core_observe.restype = ctypes.c_double
     lib.core_seqsum.argtypes = [ctypes.c_int, ctypes.c_int, _d, _d]
     lib.core_seqsum.restype = ctypes.c_double
@@ -99,7 +100,6 @@ class CpuBackend:
         self._wety = np.zeros(self.qy.shape, np.uint8)
         self._f = np.zeros((ny, nx))
         self._rows = np.zeros(ny)
-        self._rows2 = np.zeros(ny)
         self._Ux = np.zeros((ny, nx))
         self._Uy = np.zeros((ny, nx))
 
@@ -122,9 +122,9 @@ class CpuBackend:
             ctypes.byref(self.cfg), float(t), float(track.arr_depth),
             _p(self.z), _pu(self.valid), _p(self.h), _p(self.qx), _p(self.qy),
             _p(track.hmax), _p(track.vmax), _p(track.inittm), _p(track.maxtm),
-            _p(track.frmax), _p(track.relhead), _pu(track.dropx), _pu(track.dropy),
+            _p(track.frmax), _p(track.relx), _p(track.rely), _pu(track.dropx), _pu(track.dropy),
             _p(track.tfront), _pu(track.deep), _pu(track.recede),
-            _p(self._Ux), _p(self._Uy), _p(self._rows), _p(self._rows2)))
+            _p(self._Ux), _p(self._Uy), _p(self._rows)))
 
     def volume(self):
         ny, nx = self.h.shape

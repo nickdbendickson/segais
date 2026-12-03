@@ -1,5 +1,6 @@
 """Compile and cache Segais's C++ kernels (segais.core, NIT) with the system C++ compiler,
-with OpenMP when it is available. Respects SEGAIS_THREADS (DAMSAFETY_MF_THREADS still works).
+with OpenMP when it is available. Respects SEGAIS_THREADS (DAMSAFETY_MF_THREADS still works)
+and OMP_NUM_THREADS; idle threads sleep (OMP_WAIT_POLICY=PASSIVE) unless SEGAIS_OMP_SPIN=1.
 """
 import hashlib
 import os
@@ -13,14 +14,37 @@ class BackendError(RuntimeError):
 
 
 def threads_wanted() -> int:
-    """SEGAIS_THREADS=N (or the older DAMSAFETY_MF_THREADS) caps cores; unset uses all."""
-    v = (os.environ.get("SEGAIS_THREADS") or os.environ.get("DAMSAFETY_MF_THREADS") or "").strip()
-    if v:
-        try:
-            return max(1, int(v))
-        except ValueError:
-            pass
-    return max(1, os.cpu_count() or 1)
+    """Threads for the compiled kernels.
+
+    SEGAIS_THREADS=N (or the older DAMSAFETY_MF_THREADS) wins, then OMP_NUM_THREADS (its
+    first entry), then the cores this process may run on (sched_getaffinity, so taskset and
+    container CPU limits count), then os.cpu_count().
+    """
+    for key in ("SEGAIS_THREADS", "DAMSAFETY_MF_THREADS", "OMP_NUM_THREADS"):
+        v = os.environ.get(key, "").split(",")[0].strip()
+        if v:
+            try:
+                return max(1, int(v))
+            except ValueError:
+                pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def passive_openmp() -> None:
+    """Make idle OpenMP threads sleep instead of spin, unless the user chose otherwise.
+
+    Spinning threads are fast when a run has the machine to itself, but when several runs
+    share the cores (parallel lanes) each run's spinning threads steal the cores the others
+    are waiting on: four 4-thread runs on 4 cores took 73 s instead of 0.1 s for one deck.
+    Must run before the first OpenMP library is loaded, because the runtime reads these
+    variables once at start-up. SEGAIS_OMP_SPIN=1 keeps the runtime's default.
+    """
+    if os.environ.get("SEGAIS_OMP_SPIN", "").strip() in ("1", "true", "yes"):
+        return
+    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 
 def _openmp_flags():

@@ -277,8 +277,12 @@ def face_speeds(h, eta, z, valid, qx, qy):
 def _face_diag(q, hL, hR, zL, zR, uL, uR):
     """[C19] Sec. 7.2 checks on interior faces with flow, upstream depth h1 > H_CHECK.
 
-    Returns (max |dH/h1| (Eq. 60) over faces with beta < 1, bed-drop flags z1 - z2 > 1.56 h1).
-    Cell 1 is upstream by the sign of q; u1 is cell 1's speed normal to the face.
+    Returns (per-face |dH/h1| from Eq. 60, -1 where the face is not checked; bed-drop flags
+    z1 - z2 > 1.56 h1). Eq. 60 is applied only to subcritical flow (F1 < 1) over a rise the
+    flow can pass without choking, beta <= 1 + F1^2/2 - 1.5 F1^(2/3); elsewhere the ratio is
+    0. The choke test is (s/1.5)^3 >= F1^2 with s = 1 + F1^2/2 - beta (no cube root, so the
+    C++ build gives the same bits). Cell 1 is upstream by the sign of q; u1 is cell 1's
+    speed normal to the face.
     """
     pos = q > 0
     h1 = np.where(pos, hL, hR)
@@ -288,13 +292,15 @@ def _face_diag(q, hL, hR, zL, zR, uL, uR):
     z2 = np.where(pos, zR, zL)
     u1 = np.where(pos, uL, uR)
     beta = (z2 - z1) / h1s
-    ok = flow & (beta < 1.0)
-    bs = np.where(ok, beta, 0.0)
     f2 = u1 * u1 / (G * h1s)
+    sp = 1.0 + f2 / 2.0 - beta
+    s3 = sp / 1.5
+    ok = flow & (f2 < 1.0) & (sp > 0.0) & (s3 * s3 * s3 >= f2)
+    bs = np.where(ok, beta, 0.0)
     rel = np.abs(f2 / 2.0 * (bs * bs - 2.0 * bs) / ((1.0 - bs) * (1.0 - bs)))
-    rel = np.where(ok, rel, 0.0)
+    rel = np.where(ok, rel, np.where(flow, 0.0, -1.0))
     drop = flow & (z1 - z2 > DROP_RATIO * h1s)
-    return (float(rel.max()) if rel.size else 0.0), drop
+    return rel, drop
 
 
 def observe(grid, h, qx, qy, t, track):
@@ -328,9 +334,8 @@ def observe(grid, h, qx, qy, t, track):
                          ucx[:, :-1], ucx[:, 1:])
     ry, dy_ = _face_diag(qy[1:-1, :], h[:-1, :], h[1:, :], z[:-1, :], z[1:, :],
                          ucy[:-1, :], ucy[1:, :])
-    rel = rx if rx >= ry else ry
-    if rel > track.relhead[0]:
-        track.relhead[0] = rel
+    np.maximum(track.relx[:, 1:-1], rx, out=track.relx[:, 1:-1])
+    np.maximum(track.rely[1:-1, :], ry, out=track.rely[1:-1, :])
     track.dropx[:, 1:-1] |= dx_
     track.dropy[1:-1, :] |= dy_
 

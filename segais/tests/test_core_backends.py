@@ -12,7 +12,7 @@ from segais.deck import Series
 pytestmark = pytest.mark.skipif(not have_cpu(), reason="no C++ compiler for the core CPU build")
 
 FIELDS = ("h", "qx", "qy")
-TRACK = ("hmax", "vmax", "inittm", "maxtm", "frmax", "relhead", "dropx", "dropy", "tfront",
+TRACK = ("hmax", "vmax", "inittm", "maxtm", "frmax", "relx", "rely", "dropx", "dropy", "tfront",
          "deep", "recede")
 STATS = ("steps", "t_end_s", "min_dt_s", "vol_in_m3", "vol_out_m3", "initial_volume_m3",
          "final_volume_m3", "mass_error_m3", "max_depth_m", "max_velocity_mps", "lia_check")

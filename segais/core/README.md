@@ -81,9 +81,15 @@ severe". The checks below read the state after each step and never feed back int
   `front_ok`.
 - **Spurious head change** (Sec. 7.2, Eq. 60). Across a face with flow from cell 1
   (upstream) to cell 2: `dH/h1 = F1^2/2 * (beta^2 - 2*beta)/(1 - beta)^2`, where
-  `beta = (z2 - z1)/h1` and `F1 = |u1|/sqrt(g*h1)`. `rel_head_change` is the maximum of
-  `|dH/h1|` over faces with `h1 > H_CHECK` (0.1 m) and over time. Faces with `beta >= 1`
-  are skipped. The case is accepted only if `rel_head_change <= 0.05`.
+  `beta = (z2 - z1)/h1` and `F1 = |u1|/sqrt(g*h1)`. Each face with `h1 > H_CHECK` (0.1 m)
+  keeps its largest `|dH/h1|` over time. Eq. 60 is a subcritical step relation, so it is
+  applied only where `F1 < 1` and the rise can be passed without choking,
+  `beta <= 1 + F1^2/2 - 1.5*F1^(2/3)` (specific energy); elsewhere the face scores 0.
+  Past the choke point the denominator `(1 - beta)^2` goes to zero and the ratio means
+  nothing (it read 8e7 on one test deck before this guard). `rel_head_change` is the
+  95th percentile (`REL_HEAD_PCT`) of the per-face values, so a handful of faces cannot
+  decide the verdict; `rel_head_change_max` and `head_faces` are reported alongside. The
+  case is accepted only if `rel_head_change <= 0.05`.
 - **Bed drop** (Sec. 7.2, from Eq. 44 with `F = F_w`). No solution exists when
   `z1 - z2 > 1.56*h1`. `drop_faces` counts the faces where this held at some time with
   `h1 > H_CHECK`. It is report-only, because a gridded bed makes every face a step.
@@ -94,7 +100,8 @@ severe". The checks below read the state after each step and never feed back int
 - `verdict` is "ok" only if `front_ok` and `rel_head_change <= 0.05`. Otherwise it is
   "use SWE (FV1) for this case", with `reasons`.
 
-The thresholds live in `params.py` (`H_CHECK`, `H_LIM`, `REL_HEAD_MAX`, `DROP_RATIO`).
+The thresholds live in `params.py` (`H_CHECK`, `H_LIM`, `REL_HEAD_MAX`, `REL_HEAD_PCT`,
+`DROP_RATIO`).
 `cpu.cpp` receives `H_CHECK` and `DROP_RATIO` through `Config`, so the two builds cannot
 disagree. The arrays behind the checks are computed identically in both builds, so
 `lia_check` is bit-identical too.
