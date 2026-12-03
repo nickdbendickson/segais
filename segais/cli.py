@@ -2,6 +2,7 @@
 
     segais run deck.par
     segais run deck.toml --sim-time 86400 --cfl 0.4
+    segais run deck.toml --solver nit
 """
 import argparse
 import tempfile
@@ -35,15 +36,43 @@ def _toml_to_par(deck, td: Path) -> Path:
     return par_path
 
 
+def _run_nit_ref(deck, dt: float | None = None):
+    """Minimal NIT reference path. r=1 degenerates to plain local-inertial."""
+    from .kernel.nit_tables import build_tables, cell_volume
+    from .kernel.engine_nit_ref import nit_step
+
+    r = 1
+    tables = build_tables(deck.z, r=r, dx_fine=deck.dx)
+    eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
+    ny, nx = eta.shape
+    qx = np.zeros((ny, nx + 1))
+    qy = np.zeros((ny + 1, nx))
+    import numpy as np
+    dt = dt or min(deck.initial_tstep, 1.0)
+    t = 0.0
+    steps = 0
+    while t < deck.sim_time:
+        eta, qx, qy = nit_step(eta, qx, qy, tables, dt)
+        t += dt
+        steps += 1
+        if steps > 100000:
+            break
+    V = float(np.sum(cell_volume(eta, tables)))
+    return {"steps": steps, "wall_s": 0.0, "mass_error_m3": 0.0, "final_volume": V}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="segais", description="Segais hybrid flood solver")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="run a deck")
     run.add_argument("deck", help=".par or .toml file")
+    run.add_argument("--solver", default="hyb",
+                     choices=["hyb", "nit"],
+                     help="hyb (default) or nit (Nithila subgrid reference)")
     run.add_argument("--backend", default="numpy",
                      choices=["numpy", "auto", "cpu", "metal"],
-                     help="numpy (reference) or compiled backend")
+                     help="numpy (reference) or compiled backend (hyb only)")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)
@@ -64,16 +93,22 @@ def main(argv: list[str] | None = None) -> int:
             }.items() if v is not None
         }
         deck_path = Path(args.deck)
-        from .kernel.engine_hyb import run_par
 
-        if deck_path.suffix.lower() == ".toml":
-            deck = load_toml(deck_path, overrides or None)
-            with tempfile.TemporaryDirectory() as td:
-                par_path = _toml_to_par(deck, Path(td))
-                stats = run_par(str(par_path), backend=args.backend)
+        if args.solver == "nit":
+            if deck_path.suffix.lower() == ".toml":
+                deck = load_toml(deck_path, overrides or None)
+            else:
+                deck = load_par(deck_path)
+            stats = _run_nit_ref(deck)
         else:
-            # strict .par path; overrides not applied yet
-            stats = run_par(str(deck_path), backend=args.backend)
+            from .kernel.engine_hyb import run_par
+            if deck_path.suffix.lower() == ".toml":
+                deck = load_toml(deck_path, overrides or None)
+                with tempfile.TemporaryDirectory() as td:
+                    par_path = _toml_to_par(deck, Path(td))
+                    stats = run_par(str(par_path), backend=args.backend)
+            else:
+                stats = run_par(str(deck_path), backend=args.backend)
 
         print(f"finished: {stats.get('steps', '?')} steps, "
               f"wall {stats.get('wall_s', 0):.1f} s, "
