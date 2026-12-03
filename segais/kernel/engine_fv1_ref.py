@@ -1,8 +1,8 @@
 """Minimal flat-bed first-order FV1 (HLLC) reference.
 
 Ground-up. Solves the full shallow-water equations on a Cartesian grid
-with a first-order HLLC Riemann solver. No subgrid. For side-by-side
-checks against NIT on flat topography only.
+with a first-order HLLC Riemann solver. No subgrid. Optional Manning
+friction (semi-implicit) for tighter comparisons against NIT.
 """
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ def _hllc(hl, hr, ul, ur, vl, vr):
     fr_hu = hr * ur * ur + 0.5 * G * hr * hr
     fr_hv = hr * ur * vr
 
-    # HLLC (Toro) — use the two-wave form; contact speed is implicit
     denom = sr - sl
     safe = np.abs(denom) > 1e-14
     f_h = np.where(~safe, 0.5 * (fl_h + fr_h),
@@ -43,9 +42,11 @@ def _hllc(hl, hr, ul, ur, vl, vr):
     return f_h, f_hu, f_hv
 
 
-def fv1_step(h, u, v, dx, dt):
+def fv1_step(h, u, v, dx, dt, n=0.0):
     """One first-order FV1 step on a flat bed. h, u, v are cell-centred.
 
+    n : Manning coefficient (0 = frictionless). Semi-implicit friction
+    is applied after the hyperbolic update.
     Returns updated (h, u, v). Boundaries are reflecting walls.
     """
     ny, nx = h.shape
@@ -56,7 +57,6 @@ def fv1_step(h, u, v, dx, dt):
         return p
 
     hp, up, vp = pad(h), pad(u), pad(v)
-    # reflecting walls
     up[:, 0] = -up[:, 1]
     up[:, -1] = -up[:, -2]
     vp[0, :] = -vp[1, :]
@@ -66,7 +66,6 @@ def fv1_step(h, u, v, dx, dt):
     hp[0, :] = hp[1, :]
     hp[-1, :] = hp[-2, :]
 
-    # x-fluxes (faces between columns)
     fh = np.zeros((ny, nx + 1))
     fhu = np.zeros((ny, nx + 1))
     fhv = np.zeros((ny, nx + 1))
@@ -77,7 +76,6 @@ def fv1_step(h, u, v, dx, dt):
             vp[1:-1, i], vp[1:-1, i + 1],
         )
 
-    # y-fluxes (normal = y; swap the roles of u and v)
     gh = np.zeros((ny + 1, nx))
     ghu = np.zeros((ny + 1, nx))
     ghv = np.zeros((ny + 1, nx))
@@ -94,4 +92,12 @@ def fv1_step(h, u, v, dx, dt):
     h_new = np.maximum(h_new, 0.0)
     u_new = np.divide(hu, h_new, out=np.zeros_like(hu), where=h_new > 1e-8)
     v_new = np.divide(hv, h_new, out=np.zeros_like(hv), where=h_new > 1e-8)
+
+    # semi-implicit Manning friction
+    if n > 0.0:
+        speed = np.sqrt(u_new * u_new + v_new * v_new)
+        denom = 1.0 + G * dt * n * n * speed / np.maximum(h_new, 1e-6) ** (4.0 / 3.0)
+        u_new = u_new / denom
+        v_new = v_new / denom
+
     return h_new, u_new, v_new
