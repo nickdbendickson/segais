@@ -27,11 +27,10 @@ def test_path_open_flows():
     """No ridge: path-tracing allows a downslope discharge."""
     r = 4
     dem = np.zeros((r, 2 * r))
-    dem[:, :r] = 0.0
-    dem[:, r:] = 0.1
     tables = build_tables(dem, r=r, dx_fine=1.0)
 
-    eta = np.array([[1.0, 1.0]])
+    # Free-surface slope drives flow to the right
+    eta = np.array([[1.0, 0.5]])
     qx = np.zeros((1, 3))
     qy = np.zeros((2, 2))
 
