@@ -69,6 +69,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
     faces_x = tables["faces_x"]
     faces_y = tables["faces_y"]
     dem_blocks = tables.get("dem_blocks")
+    crest_x = tables.get("crest_x")
+    crest_y = tables.get("crest_y")
 
     qx_new = np.zeros_like(qx)
     qy_new = np.zeros_like(qy)
@@ -81,6 +83,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
                     eta[j, i], eta[j, i + 1],
                     dem_blocks[j, i], dem_blocks[j, i + 1],
                     dx_fine, axis="x",
+                    crest=None if crest_x is None else crest_x[j, i + 1],
                 )
             else:
                 a = face_wetted_area_connected(
@@ -103,6 +106,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False):
                     eta[j, i], eta[j + 1, i],
                     dem_blocks[j, i], dem_blocks[j + 1, i],
                     dx_fine, axis="y",
+                    crest=None if crest_y is None else crest_y[j + 1, i],
                 )
             else:
                 a = face_wetted_area_connected(

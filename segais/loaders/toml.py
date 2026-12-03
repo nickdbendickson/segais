@@ -72,6 +72,16 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
                 f"dem_fine is {z_fine.shape}; with r={r} it must be {(ny * r, nx * r)}")
         dx_fine = float(domain.get("dx_fine", dx / max(r, 1)))
 
+    crest_x = crest_y = None
+    if "face_crests" in domain:
+        if z_fine is None:
+            raise ValueError("face_crests needs dem_fine (it applies to the NIT face tables)")
+        with np.load(wd / domain["face_crests"]) as fc:
+            crest_x, crest_y = np.array(fc["crest_x"], float), np.array(fc["crest_y"], float)
+        if crest_x.shape[:2] != (ny, nx + 1) or crest_y.shape[:2] != (ny + 1, nx):
+            raise ValueError(f"face_crests has shapes {crest_x.shape} and {crest_y.shape}; "
+                             f"the grid needs {(ny, nx + 1)} and {(ny + 1, nx)}")
+
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
         sources=sources, free=free,
@@ -91,6 +101,9 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         r=r,
         dx_fine=dx_fine,
         nodata_fine=nodata_fine,
+        crest_x=crest_x,
+        crest_y=crest_y,
+        terrain=dict(cfg.get("terrain", {})),
     )
 
 

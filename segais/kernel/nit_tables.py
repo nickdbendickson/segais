@@ -18,11 +18,17 @@ from __future__ import annotations
 import numpy as np
 
 
-def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
+def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float,
+                 crest_x: np.ndarray | None = None, crest_y: np.ndarray | None = None):
     """Build tables from a fine DEM.
 
     Returns a dict with volume tables (s, asub), face z_max arrays,
     and the fine DEM blocks (dem_blocks) for path tracing.
+
+    crest_x and crest_y are optional minimum spill levels for the faces (-inf = none), as
+    written by segais.terrain: one level per face, (nyc, nxc + 1) and (nyc + 1, nxc), or
+    one per sub-edge with a trailing axis of length r. Each sub-edge is raised to at least
+    its crest level. The volume tables do not change.
     """
     nyf, nxf = dem_fine.shape
     if nyf % r or nxf % r:
@@ -31,13 +37,17 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
     asub = float(dx_fine * dx_fine)
     dx = float(dx_fine * r)
 
-    # sorted sub-elevations per coarse cell (low to high)
+    # dem[j, srow, i, scol]: the fine pixel at sub-row srow, sub-column scol of coarse cell (j, i)
     dem = dem_fine[:nyc * r, :nxc * r].reshape(nyc, r, nxc, r)
-    s = np.sort(dem.reshape(nyc, nxc, r * r), axis=-1)
-    zbed = s[..., 0].copy()
 
-    # Fine DEM blocks for path tracing: (nyc, nxc, r, r)
+    # Fine DEM blocks, one (r, r) block per coarse cell: (nyc, nxc, r, r)
     dem_blocks = dem.transpose(0, 2, 1, 3).copy()
+
+    # sorted sub-elevations per coarse cell (low to high). The blocks must be gathered
+    # first: flattening dem directly gave each cell the first r*r pixels along the fine
+    # row instead of its own r x r block.
+    s = np.sort(dem_blocks.reshape(nyc, nxc, r * r), axis=-1)
+    zbed = s[..., 0].copy()
 
     # Common-edge face beds: higher of the two neighboring sub-edges
     faces_x = np.zeros((nyc, nxc + 1, r))
@@ -59,7 +69,24 @@ def build_tables(dem_fine: np.ndarray, r: int, dx_fine: float):
                 top = dem[j, 0, i, scol] if j < nyc else dem[-1, -1, i, scol]
                 faces_y[j, i, scol] = max(bot, top)
 
+    for name, crest, faces in (("crest_x", crest_x, faces_x), ("crest_y", crest_y, faces_y)):
+        if crest is None:
+            continue
+        crest = np.asarray(crest, float)
+        if crest.shape == faces.shape[:2]:
+            crest = np.repeat(crest[..., None], r, axis=-1)
+        if crest.shape != faces.shape:
+            raise ValueError(f"{name} is {crest.shape}; it must be {faces.shape[:2]} "
+                             f"or {faces.shape}")
+        np.maximum(faces, crest, out=faces)
+        if name == "crest_x":
+            crest_x = crest
+        else:
+            crest_y = crest
+
     return {
+        "crest_x": crest_x,
+        "crest_y": crest_y,
         "s": s,
         "zbed": zbed,
         "asub": asub,

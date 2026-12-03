@@ -32,7 +32,12 @@ segais run example.toml --sim-time 86400 --cfl 0.4
 segais run deck.par --solver nit
 segais run deck.par --solver coa          # or acc, coc, coh
 segais run deck.par --solver acc --theta 1.0
+segais condition deck.toml                # condition the fine DEM as the deck's [terrain] table says
 ```
+
+`segais condition` prepares a fine DEM for the subgrid tables (small-sink filter, culvert slots,
+channel plugs, levee and road crests on cell faces, river beds under open water) and reports what
+it changed. See `segais/terrain/README.md`.
 
 `--backend auto` (default) uses the compiled CPU build and falls back to NumPy where there is one.
 Compiled libraries are cached in `~/.cache/segais`. `SEGAIS_THREADS=N` sets the thread count

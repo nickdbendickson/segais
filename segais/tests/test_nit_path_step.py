@@ -65,3 +65,24 @@ def test_path_discharge_scales_with_depth():
         _, qx2, _ = nit_step(eta, qx, qy, tables, dt=1.0, path=True)
         qs.append(float(qx2[0, 1]))
     assert qs[1] > qs[0] * 1.5
+
+
+def test_path_wets_a_dry_cell_through_a_slot():
+    """Water enters a dry neighbour through a one-pixel slot in a bank on the shared edge,
+    and not at all when the slot is closed."""
+    r = 4
+    dem = np.zeros((r, 2 * r))
+    dem[:, r - 1:r + 1] = 5.0            # bank on both sides of the face
+    eta = np.array([[2.0, 0.0]])         # left cell wet, right cell dry (surface at its bed)
+    qx = np.zeros((1, 3))
+    qy = np.zeros((2, 2))
+    shut = build_tables(dem, r=r, dx_fine=1.0)
+    eta2, qx2, _ = nit_step(eta, qx, qy, shut, dt=1.0, path=True)
+    assert qx2[0, 1] == 0.0 and eta2[0, 1] == 0.0
+    dem[1, r - 1:r + 1] = 0.0            # the slot
+    slot = build_tables(dem, r=r, dx_fine=1.0)
+    eta2, qx2, _ = nit_step(eta, qx, qy, slot, dt=1.0, path=True)
+    assert qx2[0, 1] > 0.0 and eta2[0, 1] > 0.0
+    # the default rule keeps the face shut until one side tops the highest face pixel
+    _, qx3, _ = nit_step(eta, qx, qy, slot, dt=1.0, path=False)
+    assert qx3[0, 1] == 0.0
