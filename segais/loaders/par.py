@@ -1,4 +1,4 @@
-"""Strict LISFLOOD-FP .par subset loader.
+"""Strict .par deck subset loader (.par / .asc / .bci / .bdy text decks).
 
 Only keywords the hybrid kernel actually uses are accepted.
 Anything else raises immediately so a deck cannot silently drop physics.
@@ -15,11 +15,11 @@ from ..deck import Deck, Series
 ALLOWED = {
     "demfile", "fpfric", "manningfile", "nfile",
     "inittm_depth", "bcifile", "bci", "bdyfile", "bdy",
-    "sim_time", "simtime", "initial_tstep", "cfl",
+    "sim_time", "simtime", "initial_tstep", "cfl", "theta",
     "massint", "saveint", "startfile", "start",
     "dirroot", "resroot", "physicalinflow", "1dfriction",
 }
-# Present on a LISFLOOD / HYB Absaraka deck. They do not change the NIT step:
+# Present on older Absaraka decks. They do not change any Segais step:
 # acceleration selects ACC, hazard/elevoff/depthoff only shift published rasters.
 IGNORED = {"acceleration", "hazard", "elevoff", "depthoff"}
 
@@ -121,6 +121,7 @@ def load_par(par_path: str | Path) -> Deck:
         sim_time=sim_time,
         initial_tstep=float(par.get("initial_tstep", 10.0)),
         cfl=float(par.get("cfl", 0.5)),
+        theta=float(par["theta"]) if "theta" in par else None,
         massint=float(par.get("massint", 0.0)),
         saveint=float(par.get("saveint", sim_time + 10.0)),
         arr_depth=float(par.get("inittm_depth", 0.0)),
@@ -135,7 +136,7 @@ def load_par(par_path: str | Path) -> Deck:
 def _read_bci(path: Path) -> tuple[set[str], list[tuple[float, float, str]]]:
     """Return (free_edges, point_sources).
 
-    LISFLOOD form, the one HYB reads and Absaraka writes:
+    Point-source form, as Absaraka decks write it:
         P x y QVAR name
         E x1 x2 FREE
     A plain `x y name` line is still accepted.
@@ -165,7 +166,7 @@ def _read_bci(path: Path) -> tuple[set[str], list[tuple[float, float, str]]]:
 
 
 def _read_bdy(path: Path) -> dict[str, Series]:
-    """LISFLOOD .bdy, same layout HYB uses.
+    """.bdy time series.
 
     Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs.
     """

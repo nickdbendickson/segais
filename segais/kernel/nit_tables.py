@@ -2,7 +2,7 @@
 
 Ground-up. Matches Nithila Devi & Kuiry 2024 volume construction (Eq. 10)
 and common-edge face idea (Eq. 11). Exact evaluation for auditability
-(paper uses polynomial fits; this form is also what Boann's subli chose).
+(paper uses polynomial fits; exact tables are kept for auditability).
 
 Volume:
     ∀ = sum max(η - z_sub, 0) * dx_sub**2

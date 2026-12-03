@@ -67,7 +67,7 @@ def test_par_and_toml_agree():
         print("PASS: .par and .toml produce identical Deck")
 
 
-def test_lisflood_qvar_inflow_and_ignored_keywords():
+def test_qvar_inflow_and_ignored_keywords():
     """Absaraka's .bci/.bdy form: P QVAR, value-then-time, and the four keywords
     the strict loader used to reject."""
     with tempfile.TemporaryDirectory() as td:
@@ -127,4 +127,4 @@ def test_lisflood_qvar_inflow_and_ignored_keywords():
 
 if __name__ == "__main__":
     test_par_and_toml_agree()
-    test_lisflood_qvar_inflow_and_ignored_keywords()
+    test_qvar_inflow_and_ignored_keywords()

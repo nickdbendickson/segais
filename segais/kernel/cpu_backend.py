@@ -1,29 +1,61 @@
-"""Multi-core CPU backend for Segais HYB kernels.
-
-Compiles cpu_kernels_hyb.cpp (which includes kernels_hyb.metal) with the system
-C++ compiler and OpenMP when available. Respects DAMSAFETY_MF_THREADS.
+"""Compile and cache Segais's C++ kernels (segais.core, NIT) with the system C++ compiler,
+with OpenMP when it is available. Respects SEGAIS_THREADS (DAMSAFETY_MF_THREADS still works)
+and OMP_NUM_THREADS; idle threads sleep (OMP_WAIT_POLICY=PASSIVE) unless SEGAIS_OMP_SPIN=1.
 """
-import ctypes
 import hashlib
 import os
 import platform
 import subprocess
 import sys
 
-import numpy as np
 
-from .backends import BackendError, Spec
+class BackendError(RuntimeError):
+    """A compiled backend could not be built or loaded."""
 
 
-def threads_wanted() -> int:
-    """DAMSAFETY_MF_THREADS=N caps cores; unset uses os.cpu_count()."""
-    v = os.environ.get("DAMSAFETY_MF_THREADS", "").strip()
-    if v:
-        try:
-            return max(1, int(v))
-        except ValueError:
-            pass
-    return max(1, os.cpu_count() or 1)
+# Below this many cells per thread the cost of starting and joining a parallel region each
+# step outweighs the work: a 1,200-cell deck ran 4x slower on 4 threads than on 1, a
+# 10,000-cell deck 1.3x slower, a 56,000-cell deck 1.6x faster.
+CELLS_PER_THREAD = 16384
+
+
+def threads_wanted(cells=None) -> int:
+    """Threads for the compiled kernels.
+
+    SEGAIS_THREADS=N (or the older DAMSAFETY_MF_THREADS) wins, then OMP_NUM_THREADS (its
+    first entry). With none of them set it is the cores this process may run on
+    (sched_getaffinity, so taskset and container CPU limits count; else os.cpu_count()),
+    capped at one thread per CELLS_PER_THREAD grid cells when `cells` is given. Results do
+    not depend on the thread count, so the cap only changes the run time.
+    """
+    for key in ("SEGAIS_THREADS", "DAMSAFETY_MF_THREADS", "OMP_NUM_THREADS"):
+        v = os.environ.get(key, "").split(",")[0].strip()
+        if v:
+            try:
+                return max(1, int(v))
+            except ValueError:
+                pass
+    try:
+        n = max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        n = max(1, os.cpu_count() or 1)
+    if cells is not None:
+        n = min(n, max(1, int(cells) // CELLS_PER_THREAD))
+    return n
+
+
+def passive_openmp() -> None:
+    """Make idle OpenMP threads sleep instead of spin, unless the user chose otherwise.
+
+    Spinning threads are fast when a run has the machine to itself, but when several runs
+    share the cores (parallel lanes) each run's spinning threads steal the cores the others
+    are waiting on: four 4-thread runs on 4 cores took 73 s instead of 0.1 s for one deck.
+    Must run before the first OpenMP library is loaded, because the runtime reads these
+    variables once at start-up. SEGAIS_OMP_SPIN=1 keeps the runtime's default.
+    """
+    if os.environ.get("SEGAIS_OMP_SPIN", "").strip() in ("1", "true", "yes"):
+        return
+    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 
 def _openmp_flags():
@@ -100,57 +132,3 @@ def compile_cached(tag: str, main_source: str, hashed: list, log=None) -> str:
     if not cflags and log:
         log(f"{tag} CPU: no OpenMP found for {cxx}; the library runs on one core")
     return out
-
-
-def build_hyb_cpu(spec: Spec, log=None) -> str:
-    """Compile the HYB CPU library; return path to the .so/.dylib. Cached by source hash."""
-    here = os.path.dirname(os.path.abspath(spec.cpu_source))
-    hashed = [spec.cpu_source, os.path.join(here, "mf_shim.h")]
-    hashed += list(getattr(spec, "extra_sources", ()) or ())
-    metal = getattr(spec, "kernel_source", None) or getattr(spec, "metal_source", None)
-    if metal:
-        hashed.append(metal)
-    return compile_cached("hyb", spec.cpu_source, hashed, log)
-
-
-class HybCpuBackend:
-    """ctypes wrapper around the compiled HYB CPU library (OpenMP multi-core)."""
-
-    kind = "cpu"
-
-    def __init__(self, spec: Spec, log=None):
-        self.spec = spec
-        self.path = build_hyb_cpu(spec, log)
-        self.lib = ctypes.CDLL(self.path)
-        self.lib.mf_run_batch.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(spec.params_cls),
-            ctypes.c_int,
-        ]
-        self.lib.mf_run_batch.restype = ctypes.c_int
-        if hasattr(self.lib, "mf_threads"):
-            self.lib.mf_threads.argtypes = [ctypes.c_int]
-            self.lib.mf_threads.restype = ctypes.c_int
-            self.threads = max(1, int(self.lib.mf_threads(threads_wanted())))
-        else:
-            self.threads = threads_wanted()
-        self.device = f"CPU ({self.threads} cores, C++ OpenMP)"
-        self.arrays: dict[str, np.ndarray] = {}
-
-    def allocate(self, layout):
-        """layout: [(name, dtype, count)] -> dict of arrays."""
-        self.arrays = {}
-        for name, dtype, count in layout:
-            self.arrays[name] = np.zeros(count, dtype=dtype)
-        return self.arrays
-
-    def run_batch(self, params, nsteps: int):
-        """Run nsteps. Pointer table is passed to the compiled entry point."""
-        ptrs = (ctypes.c_void_p * len(self.arrays))(
-            *[a.ctypes.data_as(ctypes.c_void_p) for a in self.arrays.values()]
-        )
-        self.lib.mf_run_batch(ptrs, ctypes.byref(params), int(nsteps))
-
-    def close(self):
-        """Release the host arrays. The shared library stays loaded."""
-        self.arrays = {}

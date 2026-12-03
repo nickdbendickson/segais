@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "segais"
 version = "0.1.0"
-description = "Segais: experimental flood solvers (HYB, NIT, and the COA/COC/COH solvers from Boann 8.3.8)"
+description = "Segais: experimental local-inertial flood solvers (ACC, COA, COC, COH, HYB) and a subgrid reference (NIT)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -23,8 +23,8 @@ segais = "segais.cli:main"
 include = ["segais*"]
 
 [tool.setuptools.package-data]
-"segais.kernel" = ["*.metal", "*.cpp", "*.h", "*.md"]
-"segais.co" = ["*.metal", "*.cpp", "*.h", "*.md"]
+"segais.kernel" = ["*.cpp", "*.md"]
+"segais.core" = ["*.cpp", "*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["segais/tests"]
