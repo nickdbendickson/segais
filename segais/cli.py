@@ -39,13 +39,18 @@ def _toml_to_par(deck, td: Path) -> Path:
 
 
 def _run_nit_ref(deck, dt: float | None = None):
-    """Minimal NIT reference path. r=1 degenerates to plain local-inertial."""
+    """NIT reference path. Uses fine DEM + r when present; otherwise r=1."""
     from .kernel.nit_tables import build_tables, cell_volume
     from .kernel.engine_nit_ref import nit_step
 
-    r = 1
-    tables = build_tables(deck.z, r=r, dx_fine=deck.dx)
-    eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
+    if deck.z_fine is not None and deck.r > 1:
+        tables = build_tables(deck.z_fine, r=deck.r, dx_fine=deck.dx_fine)
+        # coarse eta from coarse bed + h0 (h0 is on the coarse grid)
+        eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
+    else:
+        tables = build_tables(deck.z, r=1, dx_fine=deck.dx)
+        eta = deck.z + (deck.h0 if deck.h0 is not None else 0.0)
+
     ny, nx = eta.shape
     qx = np.zeros((ny, nx + 1))
     qy = np.zeros((ny + 1, nx))
