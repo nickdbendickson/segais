@@ -38,6 +38,7 @@ def _build():
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 4
         + [ctypes.c_int] * 2
+        + [ctypes.c_double]
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     lib.nit_speed_cpu.argtypes = (
@@ -83,7 +84,8 @@ FACE_RULE_CODE = {"subedge": 0, "sill": 1, "slope": 2}
 FRICTION_CODE = {"compound": 0, "mean": 1}
 
 
-def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="compound"):
+def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="compound",
+                 froude_max=0.0):
     """One NIT step on the CPU kernel. Updates eta, qx, qy in place.
 
     n is a scalar or a coarse-grid Manning field. face_rule and friction as in
@@ -116,6 +118,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="c
         ny, nx, s.shape[1], fx.shape[-1],
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         float(dt), FACE_RULE_CODE[face_rule], FRICTION_CODE[friction],
+        float(froude_max),
     )
     if eta_c is not eta:
         eta[...] = eta_c

@@ -57,7 +57,7 @@ def add_source_volume(eta, tables, sources, t, dt):
 FRICTIONS = ("compound", "mean")
 
 
-def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound"):
+def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude_max=0.0):
     """New unit discharge across one face from its sub-edge depths `d` (m).
 
     h = A / dx is the face's mean depth (wet area over the coarse width). The friction is
@@ -72,11 +72,17 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound"):
       compound flow: 34 % for one sub-edge in five.
 
     Both agree on a uniformly wet face. Returns 0 for a dry face.
+
+    Experimental, off by default (2026-12-04):
+    - froude_max > 0: |q| <= froude_max * h * sqrt(g * h_w), h_w = wet area / wet width
+      (the hydraulic depth of the wet part of the face).
     """
+    d = np.asarray(d, float)
     a = float(np.sum(d)) * dx_fine
     if a <= 1e-9:
         return 0.0
     h = a / dx
+    nwet = int(np.count_nonzero(d > 0.0))
     if friction == "compound":
         k = max(float(np.sum(d ** (5.0 / 3.0))) * dx_fine / dx, 1e-10)
         fric = G * dt * nf * nf * abs(q) * h / (k * k)
@@ -84,11 +90,16 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound"):
         fric = G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
     else:
         raise ValueError(f"friction must be one of {FRICTIONS}, not {friction!r}")
-    return (q - dt * G * h * slope) / (1.0 + fric)
+    qn = (q - dt * G * h * slope) / (1.0 + fric)
+    if froude_max > 0.0:
+        qcap = froude_max * h * np.sqrt(G * a / (nwet * dx_fine))
+        if abs(qn) > qcap:
+            qn = qcap if qn > 0.0 else -qcap
+    return qn
 
 
 def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
-             friction="compound"):
+             friction="compound", froude_max=0.0):
     """One local-inertial step.
 
     eta : (ny, nx) free-surface
@@ -124,7 +135,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                                 zm[j, i], zm[j, i + 1])
             slope = (eta[j, i + 1] - eta[j, i]) / dx
             qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, _face_n(n, j, i, j, i + 1),
-                                              dt, dx, dx_fine, friction)
+                                              dt, dx, dx_fine, friction, froude_max)
 
     # y-momentum
     for j in range(ny - 1):
@@ -138,7 +149,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                                 zm[j, i], zm[j + 1, i])
             slope = (eta[j + 1, i] - eta[j, i]) / dx
             qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, _face_n(n, j, i, j + 1, i),
-                                              dt, dx, dx_fine, friction)
+                                              dt, dx, dx_fine, friction, froude_max)
 
     limit_outflow(eta, qx_new, qy_new, tables, dt)
 
@@ -350,7 +361,7 @@ def wall_nodata(dem, nodata=-9999.0, valid=None):
 
 
 def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="slope",
-                      friction="compound"):
+                      friction="compound", froude_max=0.0):
     """Drain the FREE edges. Returns the volume that left the grid (m3).
 
     The FREE edge of segais.core (method spec section 6): the previous edge
@@ -411,7 +422,7 @@ def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="slope",
             e_in = float(eta[nb]) if nb is not None else float(zbed[j, i])
             q0 = abs(float(q_prev[k]))
             q = face_discharge(d, q0, -abs(e_c - e_in) / dx, float(n_field[j, i]), dt, dx,
-                               dx_fine, friction)
+                               dx_fine, friction, froude_max)
             if not q > 0.0:
                 continue
             dV = min(q * dt * dx, V)

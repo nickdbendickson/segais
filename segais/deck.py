@@ -64,6 +64,10 @@ class Deck:
     sinuosity: bool = True
     sinuosity_exponent: float = 1.5
     channel_area: float = 1.0e6            # m2 upstream to count as channel
+    # NIT experimental Froude cap: cap each face |q| at froude_max * h * sqrt(g * h_w)
+    # (h_w = wet area / wet width). 0 = off (default). Recommended 1.0 for storm /
+    # shallow-flow decks where NIT over-speeds; leave off for clean dam-break fronts.
+    froude_max: float = 0.0
     terrain: dict = field(default_factory=dict)   # the deck's [terrain] table, if any
 
     def __post_init__(self):
