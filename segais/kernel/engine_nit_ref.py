@@ -78,28 +78,81 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude
       (the hydraulic depth of the wet part of the face).
     """
     d = np.asarray(d, float)
-    a = float(np.sum(d)) * dx_fine
+    sum_d = float(np.sum(d))
+    sum_d53 = float(np.sum(d ** (5.0 / 3.0)))
+    nwet = int(np.count_nonzero(d > 0.0))
+    return _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
+                             friction, froude_max)
+
+
+def _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
+                      friction="compound", froude_max=0.0):
+    """Face discharge from the pre-reduced sub-edge sums.
+
+    sum_d   = sum of sub-edge depths, sum_d53 = sum of depth^(5/3), nwet = wet sub-edges.
+    This is the core shared by the direct path (``face_discharge``, which reduces the
+    depths itself) and the conveyance-table path (``nit_step(conv=...)``, which reads the
+    sums from a per-face depth table). Identical arithmetic either way.
+    """
+    a = sum_d * dx_fine
     if a <= 1e-9:
         return 0.0
     h = a / dx
-    nwet = int(np.count_nonzero(d > 0.0))
     if friction == "compound":
-        k = max(float(np.sum(d ** (5.0 / 3.0))) * dx_fine / dx, 1e-10)
+        k = max(sum_d53 * dx_fine / dx, 1e-10)
         fric = G * dt * nf * nf * abs(q) * h / (k * k)
     elif friction == "mean":
         fric = G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
     else:
         raise ValueError(f"friction must be one of {FRICTIONS}, not {friction!r}")
     qn = (q - dt * G * h * slope) / (1.0 + fric)
-    if froude_max > 0.0:
+    if froude_max > 0.0 and nwet > 0:
         qcap = froude_max * h * np.sqrt(G * a / (nwet * dx_fine))
         if abs(qn) > qcap:
             qn = qcap if qn > 0.0 else -qcap
     return qn
 
 
+def build_conv_tables(tables, n_levels=32, depth_pad=10.0, power=1.5):
+    """Per-face conveyance tables for the x- and y-faces in `tables`.
+
+    Wraps conv_tables_proto.build_face_tables for each face set and reshapes the per-face
+    ladders back to the face grid, so nit_step(conv=...) can look up a face by its (j, i)
+    index. Built once at setup; see segais/kernel/conv_tables_proto.py for the why.
+    """
+    from .conv_tables_proto import build_face_tables
+    fx = tables["faces_x"]
+    fy = tables["faces_y"]
+    r = fx.shape[-1]
+    out = {}
+    for key, f in (("x", fx), ("y", fy)):
+        t = build_face_tables(f.reshape(-1, r), n_levels=n_levels,
+                              depth_pad=depth_pad, power=power)
+        shp = f.shape[:2]
+        out[key] = {k: t[k].reshape(shp + (t[k].shape[-1],))
+                    for k in ("levels", "S_h", "S_h53", "N_wet")}
+    return out
+
+
+def _interp_face(levels, S_h, S_h53, N_wet, z):
+    """Scalar lookup of (sum_d, sum_d53, nwet) at level z for one face's ladder."""
+    if z <= levels[0]:
+        return 0.0, 0.0, 0.0
+    nl = levels.shape[0]
+    k = int(np.searchsorted(levels, z, side="right")) - 1
+    if k >= nl - 1:
+        k = nl - 2
+    z0 = levels[k]
+    z1 = levels[k + 1]
+    w = (z - z0) / (z1 - z0) if z1 > z0 else 0.0
+    sd = S_h[k] + w * (S_h[k + 1] - S_h[k])
+    s53 = S_h53[k] + w * (S_h53[k + 1] - S_h53[k])
+    nw = N_wet[k] + w * (N_wet[k + 1] - N_wet[k])
+    return sd, s53, nw
+
+
 def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
-             friction="compound", froude_max=0.0):
+             friction="compound", froude_max=0.0, conv=None):
     """One local-inertial step.
 
     eta : (ny, nx) free-surface
@@ -109,7 +162,13 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
     path : if True, use the 4-connected flood-fill face depths (same result as "subedge")
     face_rule : "slope" (default), "subedge" or "sill" (see nit_connectivity)
     friction : "compound" (default) or "mean" (see face_discharge)
+    conv : optional per-face conveyance tables from build_conv_tables. When given (only
+        with the "subedge" rule, no path), each face's wetted area and conveyance come from
+        a table lookup at the face level z = max(eta_L, eta_R) instead of re-summing the
+        sub-edge depths. Reproduces the direct "subedge" result to the table's accuracy.
     """
+    if conv is not None and (path or face_rule != "subedge"):
+        raise ValueError("conv tables apply only to the 'subedge' rule with path=False")
     ny, nx = eta.shape
     zm = zmean(tables)
     dx = tables["dx"]
@@ -123,9 +182,21 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
     qx_new = np.zeros_like(qx)
     qy_new = np.zeros_like(qy)
 
+    cx = conv["x"] if conv is not None else None
+    cy = conv["y"] if conv is not None else None
+
     # x-momentum
     for j in range(ny):
         for i in range(nx - 1):
+            slope = (eta[j, i + 1] - eta[j, i]) / dx
+            nf = _face_n(n, j, i, j, i + 1)
+            if cx is not None:
+                z = eta[j, i] if eta[j, i] > eta[j, i + 1] else eta[j, i + 1]
+                sd, s53, nw = _interp_face(cx["levels"][j, i + 1], cx["S_h"][j, i + 1],
+                                           cx["S_h53"][j, i + 1], cx["N_wet"][j, i + 1], z)
+                qx_new[j, i + 1] = _face_q_from_sums(sd, s53, nw, qx[j, i + 1], slope, nf,
+                                                     dt, dx, dx_fine, friction, froude_max)
+                continue
             if path and dem_blocks is not None:
                 d = face_depths_traced(
                     eta[j, i], eta[j, i + 1], dem_blocks[j, i], dem_blocks[j, i + 1],
@@ -133,13 +204,21 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
             else:
                 d = face_depths(eta[j, i], eta[j, i + 1], faces_x[j, i + 1], face_rule,
                                 zm[j, i], zm[j, i + 1])
-            slope = (eta[j, i + 1] - eta[j, i]) / dx
-            qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, _face_n(n, j, i, j, i + 1),
+            qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, nf,
                                               dt, dx, dx_fine, friction, froude_max)
 
     # y-momentum
     for j in range(ny - 1):
         for i in range(nx):
+            slope = (eta[j + 1, i] - eta[j, i]) / dx
+            nf = _face_n(n, j, i, j + 1, i)
+            if cy is not None:
+                z = eta[j, i] if eta[j, i] > eta[j + 1, i] else eta[j + 1, i]
+                sd, s53, nw = _interp_face(cy["levels"][j + 1, i], cy["S_h"][j + 1, i],
+                                           cy["S_h53"][j + 1, i], cy["N_wet"][j + 1, i], z)
+                qy_new[j + 1, i] = _face_q_from_sums(sd, s53, nw, qy[j + 1, i], slope, nf,
+                                                     dt, dx, dx_fine, friction, froude_max)
+                continue
             if path and dem_blocks is not None:
                 d = face_depths_traced(
                     eta[j, i], eta[j + 1, i], dem_blocks[j, i], dem_blocks[j + 1, i],
@@ -147,8 +226,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
             else:
                 d = face_depths(eta[j, i], eta[j + 1, i], faces_y[j + 1, i], face_rule,
                                 zm[j, i], zm[j + 1, i])
-            slope = (eta[j + 1, i] - eta[j, i]) / dx
-            qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, _face_n(n, j, i, j + 1, i),
+            qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, nf,
                                               dt, dx, dx_fine, friction, froude_max)
 
     limit_outflow(eta, qx_new, qy_new, tables, dt)
