@@ -174,3 +174,13 @@ Named above as next steps, not used in this code:
 
 - van Ormondt et al. (2025). Geoscientific Model Development 18, 843-861.
 - Begmohammadi et al. (2021), sub-grid barriers by cell and edge cloning.
+
+## Channel sinuosity
+
+`segais.grid.sinuosity.cell_sinuosity(z_fine, dx_fine, r)` measures, for each coarse cell,
+how much the channel meanders at a scale the coarse grid cannot draw: path length along the
+fine-DEM flow tree over the shortest 8-connected path between points about three coarse
+cells apart, averaged over the cell's main-stem pixels. A straight channel at any angle
+reads 1. The NIT run raises the cell's Manning n by this factor to the power 1.5 (see the
+kernel README). The flow tree and the walk are compiled (`cpu_flow.cpp`) with a NumPy
+fallback; a 1,500 x 2,750 pixel DEM takes under a second.

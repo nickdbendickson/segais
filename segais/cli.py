@@ -71,6 +71,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     from .asc import write_asc as _write_asc, NODATA
 
     auto_rec = None
+    sin_rec = None
+    sin_mult = None
     # No-data cells become walls so they never take water (they used to be -9999 m pits).
     z_coarse, valid = wall_nodata(deck.z, deck.nodata, deck.valid)
     if deck.z_fine is not None and deck.r > 1:
@@ -96,6 +98,17 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             auto_rec["scan_s"] = time.perf_counter() - tc
         tables = build_tables(z_fine, r=deck.r, dx_fine=deck.dx_fine,
                               crest_x=crest_x, crest_y=crest_y)
+        if getattr(deck, "sinuosity", True):
+            # channel meanders the coarse cells cannot draw: n * sinuosity ** exponent
+            from .grid.sinuosity import cell_sinuosity
+            tc = time.perf_counter()
+            sres = cell_sinuosity(z_fine, deck.dx_fine, deck.r,
+                                  channel_area=float(getattr(deck, "channel_area", 1.0e6)))
+            sin_mult = sres["sinuosity"] ** float(getattr(deck, "sinuosity_exponent", 1.5))
+            sin_rec = {k: sres[k] for k in ("channel_cells", "mean_in_channel_cells", "max",
+                                            "channel_area_m2", "chord_cells")}
+            sin_rec["exponent"] = float(getattr(deck, "sinuosity_exponent", 1.5))
+            sin_rec["scan_s"] = time.perf_counter() - tc
     else:
         tables = build_tables(z_coarse, r=1, dx_fine=deck.dx)
     h0 = np.broadcast_to(np.asarray(deck.h0 if deck.h0 is not None else 0.0, float),
@@ -116,6 +129,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         raise ValueError(
             f"roughness shape {n_field.shape} does not match the coarse grid {eta.shape}"
         )
+    if sin_mult is not None:
+        n_field = n_field * sin_mult
     ny, nx = eta.shape
     qx = np.zeros((ny, nx + 1))
     qy = np.zeros((ny + 1, nx))
@@ -248,6 +263,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         "face_rule": "path" if (path and not use_cpu) else face_rule,
         "friction": friction,
         "auto_crests": auto_rec if auto_rec is not None else "off",
+        "sinuosity": sin_rec if sin_rec is not None else "off",
     }
     if cpu_note and which == "numpy" and backend == "auto":
         stats["backend_note"] = cpu_note
@@ -317,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--crest-min-height", type=float,
                      help="NIT: height a hidden barrier must stand above both opposite faces "
                           "to be moved onto a face (default 0.15 m)")
+    run.add_argument("--no-sinuosity", action="store_true",
+                     help="NIT: do not raise channel roughness by the sinuosity the coarse "
+                          "cells cannot draw")
     run.add_argument("--backend", default="auto",
                      choices=["auto", "numpy", "cpu"],
                      help="auto (compiled CPU when it builds, else NumPy), numpy or cpu")
@@ -360,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.no_auto_crests:
             deck.auto_crests = False
+        if args.no_sinuosity:
+            deck.sinuosity = False
         if args.crest_min_height is not None:
             deck.crest_min_height = float(args.crest_min_height)
         if args.solver == "nit":
