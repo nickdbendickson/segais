@@ -278,23 +278,32 @@ def _series_times(series):
     return np.asarray(series[0], float)
 
 
-def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="subedge"):
-    """Local-inertial step: cfl * dx / max(sqrt(gh), face speed), and not past
-    the next hydrograph ordinate. A dry grid uses dt_max.
+def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="subedge",
+               signals=None):
+    """Local-inertial step: cfl * dx / max(sqrt(gh), face speed), cfl / storage rate,
+    and not past the next hydrograph ordinate. A dry grid uses dt_max.
+
+    signals = (largest cell speed, largest storage rate) for this state, when the caller
+    already has them (the compiled kernel computes both in one pass).
     """
     h = depth_from_eta(eta, tables)
     hmax = float(h.max()) if h.size else 0.0
     signal = (G * hmax) ** 0.5 if hmax > H_DRY else 0.0
-    if qx is not None and qy is not None and hmax > H_DRY:
-        signal = max(signal, float(cell_speed(eta, qx, qy, tables, face_rule).max()))
+    rate = 0.0
+    if hmax > H_DRY:
+        if signals is not None:
+            vmax, rate = signals
+            signal = max(signal, float(vmax))
+        else:
+            if qx is not None and qy is not None:
+                signal = max(signal, float(cell_speed(eta, qx, qy, tables, face_rule).max()))
+            rate = storage_rate(eta, tables, face_rule)
     dt = float(dt_max)
     dx = float(tables["dx"])
     if signal > 1e-9:
         dt = min(dt, float(cfl) * dx / signal)
-    if hmax > H_DRY:
-        rate = storage_rate(eta, tables, face_rule)
-        if rate > 1e-12:
-            dt = min(dt, float(cfl) / rate)
+    if rate > 1e-12:
+        dt = min(dt, float(cfl) / rate)
     for item in sources or ():
         ts = _series_times(item[2])
         nxt = ts[ts > t + 1e-9]
