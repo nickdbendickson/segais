@@ -1,6 +1,7 @@
-// CPU kernel for NIT (higher-sill default).
-// Matches engine_nit_ref.nit_step with path=False
-// and face_wetted_area_connected exactly.
+// CPU kernel for NIT. Matches engine_nit_ref.nit_step with path=False to rounding.
+// face_rule: 0 = "subedge" (each sub-edge carries its own depth), 1 = "sill" (face shut
+// until a surface tops its highest sub-edge). friction: 0 = "compound" (K = <d^(5/3)>),
+// 1 = "mean" (Manning on the mean face depth). See engine_nit_ref.face_discharge.
 // OpenMP over rows on the momentum and continuity loops.
 //
 // Volume inversion is analytic above the highest sub-cell so a depth
@@ -26,36 +27,59 @@ static double cell_volume(const double* s, int nsub, double eta, double asub) {
     return v * asub;
 }
 
+// Exact inverse of cell_volume. With m sub-cells below the surface the volume is
+// asub * (m * eta - sum of their levels), so m is the number of sorted levels whose own
+// volume is below V. Same arithmetic, in the same order, as nit_tables.invert_eta.
 static double invert_eta(const double* s, int nsub, double V, double asub, double zlo) {
     if (V <= 0.0) return zlo;
-    double ztop = s[nsub - 1];
-    double Vtop = cell_volume(s, nsub, ztop, asub);
-    double cap = static_cast<double>(nsub) * asub;
-    if (V >= Vtop)
-        return ztop + (V - Vtop) / cap;
-    double lo = zlo, hi = ztop;
-    for (int it = 0; it < 24; ++it) {
-        double mid = 0.5 * (lo + hi);
-        double vm = cell_volume(s, nsub, mid, asub);
-        if (vm < V) lo = mid; else hi = mid;
+    int m = 1;
+    double c = s[0];
+    while (m < nsub) {
+        if (asub * (static_cast<double>(m) * s[m] - c) >= V) break;
+        c += s[m];
+        ++m;
     }
-    return 0.5 * (lo + hi);
+    return (V / asub + c) / static_cast<double>(m);
 }
 
-static double face_area_connected(const double* zmax, int nedge,
-                                  double eta_l, double eta_r, double dx_fine) {
-    double z_peak = zmax[0];
-    for (int k = 1; k < nedge; ++k)
-        if (zmax[k] > z_peak) z_peak = zmax[k];
-    if (z_peak >= eta_l && z_peak >= eta_r)
-        return 0.0;
-    double eta_f = std::max(eta_l, eta_r);
-    double a = 0.0;
-    for (int k = 0; k < nedge; ++k) {
-        double d = eta_f - zmax[k];
-        if (d > 0.0) a += d;
+// Sum of sub-edge depths and of depth^(5/3) over one face; false if the face is dry.
+static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, int face_rule,
+                      double* sd, double* sd53) {
+    if (face_rule == 1) {
+        double z_peak = zf[0];
+        for (int k = 1; k < nedge; ++k)
+            if (zf[k] > z_peak) z_peak = zf[k];
+        if (z_peak >= eta_l && z_peak >= eta_r) return false;
     }
-    return a * dx_fine;
+    double eta_f = std::max(eta_l, eta_r);
+    double a = 0.0, b = 0.0;
+    for (int k = 0; k < nedge; ++k) {
+        double d = eta_f - zf[k];
+        if (d > 0.0) { a += d; b += std::pow(d, 5.0 / 3.0); }
+    }
+    *sd = a;
+    *sd53 = b;
+    return true;
+}
+
+// engine_nit_ref.face_discharge
+static double face_q(const double* zf, int nedge, double eta_l, double eta_r, double q,
+                     double nf, double dt, double dx, double dx_fine, int face_rule,
+                     int friction) {
+    double sd = 0.0, sd53 = 0.0;
+    if (!face_sums(zf, nedge, eta_l, eta_r, face_rule, &sd, &sd53)) return 0.0;
+    double a = sd * dx_fine;
+    if (a <= 1e-9) return 0.0;
+    double h = a / dx;
+    double slope = (eta_r - eta_l) / dx;
+    double fric;
+    if (friction == 0) {
+        double k = std::max(sd53 * dx_fine / dx, 1e-10);
+        fric = G * dt * nf * nf * std::fabs(q) * h / (k * k);
+    } else {
+        fric = G * dt * nf * nf * std::fabs(q) / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
+    }
+    return (q - dt * G * h * slope) / (1.0 + fric);
 }
 
 extern "C" {
@@ -66,24 +90,17 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                  const double* n_cell,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
-                 double dt) {
+                 double dt, int face_rule, int friction) {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx - 1; ++i) {
-            const double* zm = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
-            double a = face_area_connected(zm, nedge,
-                                           eta[j * nx + i], eta[j * nx + i + 1],
-                                           dx_fine);
-            if (a <= 1e-9) { qx[j * (nx + 1) + i + 1] = 0.0; continue; }
-            double h = a / dx;
-            double slope = (eta[j * nx + i + 1] - eta[j * nx + i]) / dx;
-            double q = qx[j * (nx + 1) + i + 1];
+            const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
-            double denom = 1.0 + G * dt * nf * nf * std::fabs(q)
-                           / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
-            qx[j * (nx + 1) + i + 1] = (q - dt * G * h * slope) / denom;
+            double& q = qx[j * (nx + 1) + i + 1];
+            q = face_q(zf, nedge, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, dx_fine,
+                       face_rule, friction);
         }
     }
 #ifdef _OPENMP
@@ -91,18 +108,11 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
 #endif
     for (int j = 0; j < ny - 1; ++j) {
         for (int i = 0; i < nx; ++i) {
-            const double* zm = faces_y + (((j + 1) * nx + i) * nedge);
-            double a = face_area_connected(zm, nedge,
-                                           eta[j * nx + i], eta[(j + 1) * nx + i],
-                                           dx_fine);
-            if (a <= 1e-9) { qy[(j + 1) * nx + i] = 0.0; continue; }
-            double h = a / dx;
-            double slope = (eta[(j + 1) * nx + i] - eta[j * nx + i]) / dx;
-            double q = qy[(j + 1) * nx + i];
+            const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
-            double denom = 1.0 + G * dt * nf * nf * std::fabs(q)
-                           / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
-            qy[(j + 1) * nx + i] = (q - dt * G * h * slope) / denom;
+            double& q = qy[(j + 1) * nx + i];
+            q = face_q(zf, nedge, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, dx_fine,
+                       face_rule, friction);
         }
     }
     // Positivity (engine_nit_ref.limit_outflow): a cell cannot send more water than it

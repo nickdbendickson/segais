@@ -83,6 +83,9 @@ def test_path_wets_a_dry_cell_through_a_slot():
     slot = build_tables(dem, r=r, dx_fine=1.0)
     eta2, qx2, _ = nit_step(eta, qx, qy, slot, dt=1.0, path=True)
     assert qx2[0, 1] > 0.0 and eta2[0, 1] > 0.0
-    # the default rule keeps the face shut until one side tops the highest face pixel
-    _, qx3, _ = nit_step(eta, qx, qy, slot, dt=1.0, path=False)
-    assert qx3[0, 1] == 0.0
+    # the default per-sub-edge rule conveys through the slot exactly as the flood fill does
+    eta3, qx3, _ = nit_step(eta, qx, qy, slot, dt=1.0)
+    assert qx3[0, 1] == qx2[0, 1] and eta3[0, 1] == eta2[0, 1]
+    # the old higher-sill rule keeps the face shut until one side tops the highest face pixel
+    _, qx4, _ = nit_step(eta, qx, qy, slot, dt=1.0, face_rule="sill")
+    assert qx4[0, 1] == 0.0

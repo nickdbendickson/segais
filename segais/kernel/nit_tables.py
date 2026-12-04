@@ -108,66 +108,61 @@ def cell_volume(eta, tables):
     """
     eta = np.asarray(eta, float)
     s = tables["s"]
-    return np.maximum(eta[..., None] - s, 0.0).sum(axis=-1) * tables["asub"]
+    # summed in order (cumsum), as the compiled kernel does; np.sum would sum pairwise
+    return np.cumsum(np.maximum(eta[..., None] - s, 0.0), axis=-1)[..., -1] * tables["asub"]
 
 
 def cell_volume_ij(eta_ij: float, j: int, i: int, tables) -> float:
     """Volume of a single coarse cell at elevation eta_ij."""
     s = tables["s"][j, i]
-    return float(np.sum(np.maximum(eta_ij - s, 0.0)) * tables["asub"])
+    return float(np.cumsum(np.maximum(eta_ij - s, 0.0))[-1] * tables["asub"])
 
 
-def invert_eta(V, tables, n_iter=24):
-    """Recover eta from volume by bisection (exact inverse of cell_volume).
+def _exclusive_cumsum(s):
+    """Sum of the levels below each sorted level (0 for the lowest), summed in order."""
+    c = np.cumsum(s, axis=-1)
+    return np.concatenate([np.zeros_like(c[..., :1]), c[..., :-1]], axis=-1), c
 
-    Above the highest sub-cell the volume is linear in eta, so that range
-    is closed analytically. The old bracket stopped at z_max + 1 m and
-    deleted any deeper water.
+
+def invert_eta(V, tables, n_iter=None):
+    """Recover eta from volume, exactly (the inverse of cell_volume).
+
+    The volume is piecewise linear in eta between consecutive sorted sub-cell levels:
+    with m sub-cells below the surface, V = asub * (m * eta - sum of their levels).
+    So m is the number of levels s_k whose own volume V(s_k) is below V, and
+    eta = (V / asub + sum of the m lowest levels) / m. Above the highest sub-cell this
+    is the linear range. This replaced a 24-step bisection on 2026-12-03, whose
+    leftover error was carried into the next step as lost or gained water.
+    n_iter is accepted for old callers and ignored.
     """
     V = np.asarray(V, float)
     s = tables["s"]
     zlo = tables["zbed"]
-    ztop = s[..., -1]
     nsub = s.shape[-1]
     asub = float(tables["asub"])
-    Vtop = np.maximum(ztop[..., None] - s, 0.0).sum(axis=-1) * asub
-    above = (V > 0.0) & (V >= Vtop)
-    eta_above = ztop + (V - Vtop) / (nsub * asub)
-    active = (V > 0.0) & ~above
-    lo = np.where(active, zlo, zlo).astype(float, copy=True)
-    hi = np.where(active, ztop, zlo).astype(float, copy=True)
-    for _ in range(n_iter):
-        mid = 0.5 * (lo + hi)
-        Vm = cell_volume(mid, tables)
-        lo = np.where(active & (Vm < V), mid, lo)
-        hi = np.where(active & (Vm >= V), mid, hi)
-    eta = 0.5 * (lo + hi)
-    eta = np.where(V <= 0.0, zlo, eta)
-    eta = np.where(above, eta_above, eta)
-    return eta
+    c_below, c_incl = _exclusive_cumsum(s)
+    k = np.arange(nsub, dtype=float)
+    Vk = asub * (k * s - c_below)
+    m = np.maximum(np.sum(Vk < V[..., None], axis=-1), 1)
+    cm = np.take_along_axis(c_incl, (m - 1)[..., None], axis=-1)[..., 0]
+    eta = (V / asub + cm) / m
+    return np.where(V <= 0.0, zlo, eta)
 
 
-def invert_eta_ij(V_ij: float, j: int, i: int, tables, n_iter=24) -> float:
-    """Invert volume for a single coarse cell."""
+def invert_eta_ij(V_ij: float, j: int, i: int, tables, n_iter=None) -> float:
+    """Invert volume for a single coarse cell (same arithmetic as invert_eta)."""
     s = tables["s"][j, i]
-    zlo = float(tables["zbed"][j, i])
-    ztop = float(s[-1])
     if V_ij <= 0.0:
-        return zlo
+        return float(tables["zbed"][j, i])
     asub = float(tables["asub"])
-    nsub = int(s.size)
-    Vtop = float(np.sum(np.maximum(ztop - s, 0.0)) * asub)
-    if V_ij >= Vtop:
-        return ztop + (V_ij - Vtop) / (nsub * asub)
-    lo, hi = zlo, ztop
-    for _ in range(n_iter):
-        mid = 0.5 * (lo + hi)
-        Vm = float(np.sum(np.maximum(mid - s, 0.0)) * asub)
-        if Vm < V_ij:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
+    m = 1
+    c = float(s[0])
+    while m < s.size:
+        if asub * (m * float(s[m]) - c) >= V_ij:
+            break
+        c += float(s[m])
+        m += 1
+    return (V_ij / asub + c) / m
 
 
 def face_wetted_area(eta_face, faces, dx_fine):

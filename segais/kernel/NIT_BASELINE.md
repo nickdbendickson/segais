@@ -1,13 +1,21 @@
 # NIT baseline (frozen)
 
-Decision recorded 2026-12-03. Higher-sill is the paper default and stays the production face rule.
+> **Superseded 2026-12-03 (later the same day).** The default face rule is now the
+> per-sub-edge rule and the default friction is compound (summed sub-edge conveyance).
+> The paper's Eq. 11 sums the wetted area per sub-segment, which is the per-sub-edge rule;
+> "higher-sill" was a stricter reading. Higher-sill stays available as `--face-rule sill`
+> and mean-depth friction as `--nit-friction mean`. The sections below record the earlier
+> decision and its numbers, which were made with higher-sill and mean-depth friction (and
+> before the volume-table block-gather fix).
+
+Decision recorded 2026-12-03. Higher-sill was the paper default and the production face rule.
 
 ## Kept as the reference formulation
 
 - Exact sorted volume tables (Nithila Eq. 10).
-- Higher-sill common-edge face area (default; paper construction).
-- 24-iteration bisection inversion.
-- Path-tracing (4-connected flood-fill) remains optional via `path=True` / `--path`; not the default.
+- Higher-sill common-edge face area (default until superseded; now `--face-rule sill`).
+- 24-iteration bisection inversion (replaced 2026-12-03 by the exact closed-form inverse of the sorted table; the bisection's leftover error was carried forward as a mass error, about 1e-3 of the inflow on EA5).
+- Path-tracing (4-connected flood-fill) remains optional via `path=True` / `--path`; it equals the per-sub-edge rule.
 
 ## Real-DEM check (USGS 3DEP 1 m clip, Absaraka ND area)
 
@@ -22,7 +30,7 @@ NIT stores ~154 m3 more than mean-bed HYB. Path-tracing adds ~26 m3 and 16 wet c
 ## Deferred
 
 - Polynomial fits.
-- Safeguarded Newton / secant inversion (only if profiling shows a bottleneck).
+- Safeguarded Newton / secant inversion: not needed, the inverse is now exact.
 - Union-find, Kruskal, Dijkstra, A* connectivity.
 - AMR.
 
@@ -30,4 +38,4 @@ NIT stores ~154 m3 more than mean-bed HYB. Path-tracing adds ~26 m3 and 16 wet c
 
 Matches ACC on flat beds, conserves mass to ~1e-7, and is fully auditable.
 Differences appear only when the fine DEM contains subgrid topography.
-Higher-sill is the Nithila paper default; path-tracing is the stricter audit switch.
+Path-tracing is the audit switch.
