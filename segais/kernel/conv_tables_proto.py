@@ -4,7 +4,7 @@ Not yet wired into the NIT kernels. Built once at setup; linear interpolation at
 runtime reproduces the per-step sub-edge conveyance sum that ``face_discharge`` now
 recomputes every step (``A = sum d`` and ``K = sum d^(5/3)`` over a face's r sub-edges).
 Keyed on a single face water level ``z``; for the "subedge" face rule that level is
-``min(eta_L, eta_R)``, so a lookup reproduces that rule's conveyance exactly at the
+``max(eta_L, eta_R)``, so a lookup reproduces that rule's conveyance exactly at the
 stored levels.
 
 Why depth-based, per face (the fix over the first spike, 2026-12-04)
