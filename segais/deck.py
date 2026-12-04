@@ -53,6 +53,11 @@ class Deck:
     # minimum spill level per coarse face from SegaisGrid (-inf = none); NIT only
     crest_x: np.ndarray | None = None
     crest_y: np.ndarray | None = None
+    # NIT with a fine DEM and no crests given: find barriers hidden inside coarse cells
+    # (embankments, roads) and put their crossing level on the nearer face
+    # (segais.grid Conditioner.auto_crests). Off: auto_crests = False.
+    auto_crests: bool = True
+    crest_min_height: float = 0.15         # m above both opposite faces to count
     terrain: dict = field(default_factory=dict)   # the deck's [terrain] table, if any
 
     def __post_init__(self):

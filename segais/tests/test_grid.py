@@ -376,7 +376,7 @@ def test_pipeline_from_config_writes_everything(tmp_path):
         condition_from_config(z, 1.0, 10, {"levees": {}}, tmp_path, nodata=None)
 
 
-def _example_run(folder, culvert, conditioned, path=False):
+def _example_run(folder, culvert, conditioned, path=False, auto_crests=True):
     """Build the worked example, optionally condition it, run the subgrid solver.
     Returns the largest depth in the coarse columns downstream of the road."""
     from segais.cli import _run_nit_ref
@@ -393,6 +393,7 @@ def _example_run(folder, culvert, conditioned, path=False):
             'dem_fine = "fine.asc"',
             'dem_fine = "out/example.fine.asc"\nface_crests = "out/example.faces.npz"'))
         deck = load_toml(deck_path)
+    deck.auto_crests = auto_crests
     stats = _run_nit_ref(deck, path=path, out_dir=folder / "out")
     assert abs(stats["mass_error_m3"]) < 1e-2
     hmax = np.loadtxt(folder / "out" / "example.max", skiprows=6)
@@ -400,9 +401,11 @@ def _example_run(folder, culvert, conditioned, path=False):
 
 
 def test_example_end_to_end(tmp_path):
-    """The whole chain on the worked example: the raw DEM lets water through a road bank
-    that sits inside coarse cells, the conditioned DEM holds it, and a culvert line lets
-    it through again."""
-    assert _example_run(tmp_path / "raw", culvert=False, conditioned=False) > 0.3
+    """The whole chain on the worked example: the raw DEM with no crest scan lets water
+    through a road bank that sits inside coarse cells; the default hidden-barrier scan and
+    the conditioned DEM both hold it; a culvert line lets it through again."""
+    assert _example_run(tmp_path / "raw", culvert=False, conditioned=False,
+                        auto_crests=False) > 0.3
+    assert _example_run(tmp_path / "auto", culvert=False, conditioned=False) == 0.0
     assert _example_run(tmp_path / "held", culvert=False, conditioned=True) == 0.0
     assert _example_run(tmp_path / "culvert", culvert=True, conditioned=True) > 0.3
