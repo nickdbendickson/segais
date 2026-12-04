@@ -83,6 +83,39 @@ def test_compiled_matches_reference(face_rule, friction):
 
 
 @pytest.mark.skipif(not HAVE_CXX, reason="no C++ compiler")
+@pytest.mark.parametrize("face_rule", ["subedge", "sill"])
+def test_compiled_dry_skips_are_exact(face_rule):
+    """Mostly dry grid with a wet patch, stale discharges on dry faces and one cell below
+    its bed: the compiled step, with its dry-face and dry-cell skips, matches the NumPy
+    step over several steps; dry cells and dry faces exactly. (A thin face can differ by
+    one unit in the last place: std::pow and NumPy's power round d^(5/3) differently.
+    That was so before the skips too.)"""
+    from segais.kernel.engine_nit_ref import cell_speed, storage_rate
+    from segais.kernel.nit_backend import nit_speed_cpu, nit_step_cpu
+    tables, eta, qx, qy = _random_state(seed=23, r=4, ny=6, nx=7)
+    zb = tables["zbed"]
+    eta = zb.copy()
+    eta[2:4, 2:4] += 0.9                       # wet patch
+    eta[0, 6] = zb[0, 6] - 1e-3                # below its bed
+    qx[:, 1:-1] = 0.0
+    qy[1:-1, :] = 0.0
+    qx[5, 3] = 0.2                             # stale flow on a dry face
+    ref = (eta.copy(), qx.copy(), qy.copy())
+    cpu = (eta.copy(), qx.copy(), qy.copy())
+    for _ in range(5):
+        ref = nit_step(*ref, tables, dt=0.5, n=0.04, face_rule=face_rule)
+        cpu = nit_step_cpu(*cpu, tables, 0.5, n=0.04, face_rule=face_rule)
+        for u, v in zip(ref, cpu):
+            assert np.allclose(u, v, rtol=1e-14, atol=1e-18)
+        dry = ref[0] <= tables["zbed"]
+        assert np.array_equal(ref[0][dry], cpu[0][dry])
+        assert np.array_equal(cpu[0][dry], tables["zbed"][dry])
+    v, rate = nit_speed_cpu(cpu[0], cpu[1], cpu[2], tables, face_rule)
+    assert np.allclose(v, cell_speed(*ref, tables, face_rule), rtol=1e-12, atol=0)
+    assert rate == pytest.approx(storage_rate(ref[0], tables, face_rule), rel=1e-12)
+
+
+@pytest.mark.skipif(not HAVE_CXX, reason="no C++ compiler")
 def test_compiled_rejects_unknown_rule():
     from segais.kernel.nit_backend import nit_step_cpu
     tables, eta, qx, qy = _random_state()

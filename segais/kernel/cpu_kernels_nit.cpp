@@ -87,18 +87,29 @@ extern "C" {
 int nit_step_cpu(double* eta, double* qx, double* qy,
                  const double* s_sorted,
                  const double* faces_x, const double* faces_y,
-                 const double* n_cell,
+                 const double* n_cell, const double* zbed,
+                 const double* fxmin, const double* fymin,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
                  double dt, int face_rule, int friction) {
+    // Dry skips, all exact (the full computation gives the same bits):
+    //  - a face whose higher surface is at or below its lowest sub-edge has no wet
+    //    sub-edge, so face_q returns 0 under either face rule;
+    //  - a cell with no outflow keeps limiter factor 1 (its volume is not needed);
+    //  - a cell at or below its lowest sub-cell with no net flux ends at that level.
+    // fxmin / fymin are the lowest sub-edge of each face (nit_backend caches them).
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx - 1; ++i) {
             const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
-            double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
             double& q = qx[j * (nx + 1) + i + 1];
+            if (std::max(eta[j * nx + i], eta[j * nx + i + 1]) <= fxmin[j * (nx + 1) + i + 1]) {
+                q = 0.0;
+                continue;
+            }
+            double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, dx_fine,
                        face_rule, friction);
         }
@@ -109,8 +120,12 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
     for (int j = 0; j < ny - 1; ++j) {
         for (int i = 0; i < nx; ++i) {
             const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
-            double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
             double& q = qy[(j + 1) * nx + i];
+            if (std::max(eta[j * nx + i], eta[(j + 1) * nx + i]) <= fymin[(j + 1) * nx + i]) {
+                q = 0.0;
+                continue;
+            }
+            double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, dx_fine,
                        face_rule, friction);
         }
@@ -129,6 +144,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             if (i > 0) out += std::max(-qx[j * (nx + 1) + i], 0.0);
             if (j < ny - 1) out += std::max(qy[(j + 1) * nx + i], 0.0);
             if (j > 0) out += std::max(-qy[j * nx + i], 0.0);
+            if (!(out > 0.0)) continue;
             double need = out * dt * dx;
             const double* s = s_sorted + ((j * nx + i) * nsub);
             double V = cell_volume(s, nsub, eta[j * nx + i], asub);
@@ -163,6 +179,10 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double qy_b = (j > 0) ? qy[j * nx + i] : 0.0;
             double qy_t = (j < ny - 1) ? qy[(j + 1) * nx + i] : 0.0;
             double dV = -dt * ((qx_r - qx_l) + (qy_t - qy_b)) * dx;
+            if (dV == 0.0 && eta[j * nx + i] <= zbed[j * nx + i]) {
+                eta[j * nx + i] = zbed[j * nx + i];
+                continue;
+            }
             const double* s = s_sorted + ((j * nx + i) * nsub);
             double V_old = cell_volume(s, nsub, eta[j * nx + i], asub);
             double V_new = std::max(V_old + dV, 0.0);
@@ -205,9 +225,11 @@ static double wet_area(const double* s, int nsub, double eta, double asub) {
 
 extern "C" double nit_speed_cpu(const double* eta, const double* qx, const double* qy,
                                 const double* s_sorted, const double* faces_x,
-                                const double* faces_y, int ny, int nx, int nsub, int nedge,
+                                const double* faces_y, const double* fxmin,
+                                const double* fymin, int ny, int nx, int nsub, int nedge,
                                 double dx, double dx_fine, double asub, int face_rule,
                                 double h_vel, double h_cap, double h_dry, double* vcell) {
+    // a face at or below its lowest sub-edge has h = 0 and adds nothing: skipped
     std::vector<double> vx(static_cast<size_t>(ny) * nx, 0.0), vy(static_cast<size_t>(ny) * nx, 0.0);
     double best = 0.0;
 #ifdef _OPENMP
@@ -217,6 +239,7 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
         for (int i = 0; i < nx - 1; ++i) {
             const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
             double el = eta[j * nx + i], er = eta[j * nx + i + 1];
+            if (std::max(el, er) <= fxmin[j * (nx + 1) + i + 1]) continue;
             double h = face_h(zf, nedge, el, er, face_rule, dx, dx_fine);
             if (h >= h_vel) {
                 double v = std::fabs(qx[j * (nx + 1) + i + 1]) / std::min(h, h_cap);
@@ -243,6 +266,7 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
         for (int i = 0; i < nx; ++i) {
             const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
             double el = eta[j * nx + i], er = eta[(j + 1) * nx + i];
+            if (std::max(el, er) <= fymin[(j + 1) * nx + i]) continue;
             double h = face_h(zf, nedge, el, er, face_rule, dx, dx_fine);
             if (h >= h_vel)
                 vface[j * nx + i] = std::fabs(qy[(j + 1) * nx + i]) / std::min(h, h_cap);
