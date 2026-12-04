@@ -283,16 +283,19 @@ def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="subedge"
     """Local-inertial step: cfl * dx / max(sqrt(gh), face speed), cfl / storage rate,
     and not past the next hydrograph ordinate. A dry grid uses dt_max.
 
-    signals = (largest cell speed, largest storage rate) for this state, when the caller
-    already has them (the compiled kernel computes both in one pass).
+    signals = (largest cell speed, largest storage rate[, largest depth]) for this state,
+    when the caller already has them (the compiled kernels compute them in their passes).
     """
-    h = depth_from_eta(eta, tables)
-    hmax = float(h.max()) if h.size else 0.0
+    if signals is not None and len(signals) > 2:
+        hmax = float(signals[2])
+    else:
+        h = depth_from_eta(eta, tables)
+        hmax = float(h.max()) if h.size else 0.0
     signal = (G * hmax) ** 0.5 if hmax > H_DRY else 0.0
     rate = 0.0
     if hmax > H_DRY:
         if signals is not None:
-            vmax, rate = signals
+            vmax, rate = signals[0], signals[1]
             signal = max(signal, float(vmax))
         else:
             if qx is not None and qy is not None:
@@ -382,7 +385,12 @@ def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="subedge",
         if q_prev is None:
             q_prev = np.zeros(len(cells))
         q_now = np.zeros(len(cells))
-        for k, ((j, i), nb, faces) in enumerate(zip(cells, inner, edge)):
+        # a cell holds water only while its level is above its lowest sub-cell, so the
+        # dry edge cells (most of them, most of the time) are skipped with one array test
+        jj = np.fromiter((c[0] for c in cells), int, len(cells))
+        ii = np.fromiter((c[1] for c in cells), int, len(cells))
+        for k in np.flatnonzero(eta[jj, ii] > zbed[jj, ii]):
+            (j, i), nb, faces = cells[k], inner[k], edge[k]
             V = cell_volume_ij(float(eta[j, i]), j, i, tables)
             if not V > 0.0:
                 continue

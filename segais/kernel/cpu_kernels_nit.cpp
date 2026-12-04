@@ -269,3 +269,29 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
     }
     return best;
 }
+
+// Per-step bookkeeping of the run loop, in one pass: depth above the lowest sub-cell,
+// maximum depth and its time, arrival time (first depth above arr_depth), maximum
+// cell speed. Same rules as the NumPy loop in segais.cli. Returns the largest depth
+// (for the next step's gravity-wave limit); *vmax_out gets the largest cell speed.
+extern "C" double nit_track_cpu(const double* eta, const double* zbed, const double* vcell,
+                                long ncell, double t, double arr_depth, double* h,
+                                double* h_max, double* t_max, double* t_arr,
+                                double* vel_max, double* vmax_out) {
+    double hbig = 0.0, vbig = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(max:hbig, vbig)
+#endif
+    for (long k = 0; k < ncell; ++k) {
+        double d = std::max(eta[k] - zbed[k], 0.0);
+        h[k] = d;
+        if (d > h_max[k]) { h_max[k] = d; t_max[k] = t; }
+        if (t_arr[k] < 0.0 && d > arr_depth) t_arr[k] = t;
+        double v = vcell[k];
+        if (v > vel_max[k]) vel_max[k] = v;
+        if (d > hbig) hbig = d;
+        if (v > vbig) vbig = v;
+    }
+    *vmax_out = vbig;
+    return hbig;
+}

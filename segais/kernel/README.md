@@ -8,7 +8,7 @@ The NIT subgrid reference solver and the shared build helper. The local-inertial
 | `nit_tables.py` | Exact Nithila-style volume and common-edge face-area tables (paper Eqs. 10–11), and the exact closed-form surface-from-volume inverse. |
 | `engine_nit_ref.py` | NumPy reference local-inertial step on the Nithila tables, plus no-data walls, FREE edges and the positivity limiter. |
 | `nit_connectivity.py` | Face depths: the per-sub-edge rule (default), the older higher-sill rule, and the 4-connected flood-fill trace (same result as per-sub-edge; kept as a cross-check). |
-| `cpu_kernels_nit.cpp`, `nit_backend.py` | OpenMP C++ build of the NIT step, bit-identical to the NumPy step for every face rule and friction. |
+| `cpu_kernels_nit.cpp`, `nit_backend.py` | OpenMP C++ build of the NIT step, bit-identical to the NumPy step for every face rule and friction; also the per-step speed and storage scan and the run-loop bookkeeping (depth, maxima, arrival), so the CPU run does no per-cell NumPy work between steps. |
 | `cpu_backend.py` | `compile_cached`: compiles a C++ kernel once per source, compiler and flags into `~/.cache/segais`, and finds OpenMP (Homebrew libomp on a Mac). |
 | `NIT_BASELINE.md` | The frozen NIT reference formulation. |
 
@@ -43,4 +43,5 @@ check inside each coarse cell.
   channel split along a row boundary). On fully wet cells this is the usual limit.
 - **FREE edges** drain through the cell's own outer face with the same face rule and
   friction as an inner face (before: the cell's mean depth, which backed water up from an
-  outlet channel in a wide cell).
+  outlet channel in a wide cell). Only edge cells holding water are visited, so a flood
+  that has not reached the edge costs nothing there.

@@ -47,6 +47,10 @@ def _build():
         + [ctypes.POINTER(ctypes.c_double)]
     )
     lib.nit_speed_cpu.restype = ctypes.c_double
+    P = ctypes.POINTER(ctypes.c_double)
+    lib.nit_track_cpu.argtypes = [P, P, P, ctypes.c_long, ctypes.c_double, ctypes.c_double,
+                                  P, P, P, P, P, P]
+    lib.nit_track_cpu.restype = ctypes.c_double
     _LIB = lib
     return lib
 
@@ -117,3 +121,26 @@ def nit_speed_cpu(eta, qx, qy, tables, face_rule="subedge"):
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         FACE_RULE_CODE[face_rule], H_VEL, H_CAP, H_DRY, v.ctypes.data_as(P))
     return v, float(rate)
+
+
+def nit_track_cpu(eta, zbed, vcell, t, arr_depth, h, h_max, t_max, t_arr, vel_max):
+    """Run-loop bookkeeping in one compiled pass; the arrays h .. vel_max are updated in
+    place and must be C-contiguous float64. Returns (largest depth, largest cell speed).
+
+    h = max(eta - zbed, 0); where h > h_max: h_max = h, t_max = t; where t_arr < 0 and
+    h > arr_depth: t_arr = t; vel_max = max(vel_max, vcell).
+    """
+    lib = _build()
+    P = ctypes.POINTER(ctypes.c_double)
+    out = (h, h_max, t_max, t_arr, vel_max)
+    for a in out:
+        if not (a.flags.c_contiguous and a.dtype == np.float64):
+            raise ValueError("tracking arrays must be C-contiguous float64")
+    e = np.ascontiguousarray(eta, dtype=np.float64)
+    z = np.ascontiguousarray(zbed, dtype=np.float64)
+    v = np.ascontiguousarray(vcell, dtype=np.float64)
+    vmax = ctypes.c_double(0.0)
+    hbig = lib.nit_track_cpu(e.ctypes.data_as(P), z.ctypes.data_as(P), v.ctypes.data_as(P),
+                             e.size, float(t), float(arr_depth),
+                             *[a.ctypes.data_as(P) for a in out], ctypes.byref(vmax))
+    return float(hbig), float(vmax.value)

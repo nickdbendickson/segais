@@ -151,3 +151,53 @@ def test_compiled_speeds_match_reference(face_rule, r):
     v, rate = nit_speed_cpu(eta, qx, qy, tables, face_rule)
     assert np.allclose(v, cell_speed(eta, qx, qy, tables, face_rule), rtol=1e-12, atol=0)
     assert rate == pytest.approx(storage_rate(eta, tables, face_rule), rel=1e-12)
+
+
+@pytest.mark.skipif(not HAVE_CXX, reason="no C++ compiler")
+def test_compiled_tracking_matches_numpy():
+    """The compiled bookkeeping pass gives the run loop's NumPy results exactly."""
+    from segais.kernel.engine_nit_ref import depth_from_eta
+    from segais.kernel.nit_backend import nit_track_cpu
+    tables, eta, *_ = _random_state(seed=17, ny=5, nx=6)
+    rng = np.random.default_rng(2)
+    shape = eta.shape
+    h_max = rng.uniform(0.0, 1.0, shape)
+    t_max = rng.choice([-1.0, 3.0], shape)
+    t_arr = rng.choice([-1.0, 2.0], shape)
+    vel_max = rng.uniform(0.0, 1.0, shape)
+    vcell = rng.uniform(0.0, 2.0, shape)
+    t, arr = 7.5, 0.3
+    want_h = depth_from_eta(eta, tables)
+    want_tmax = np.where(want_h > h_max, t, t_max)
+    want_hmax = np.maximum(h_max, want_h)
+    want_tarr = np.where((t_arr < 0.0) & (want_h > arr), t, t_arr)
+    want_vel = np.maximum(vel_max, vcell)
+    h = np.empty(shape)
+    hbig, vbig = nit_track_cpu(eta, tables["zbed"], vcell, t, arr, h, h_max, t_max, t_arr,
+                               vel_max)
+    for got, want in ((h, want_h), (h_max, want_hmax), (t_max, want_tmax),
+                      (t_arr, want_tarr), (vel_max, want_vel)):
+        assert np.array_equal(got, want)
+    assert hbig == want_h.max() and vbig == vcell.max()
+
+
+def test_free_edge_skips_dry_cells_without_changing_the_result():
+    """Dry edge cells are skipped by a level test; wet ones drain as before."""
+    from segais.kernel import engine_nit_ref as E
+    tables, eta, *_ = _random_state(seed=19, ny=4, nx=5)
+    eta[:, -1] = tables["zbed"][:, -1]                # east edge dry except one cell
+    eta[2, -1] += 0.8
+    calls = []
+    real = E.cell_volume_ij
+
+    def counting(e, j, i, t):
+        calls.append((j, i))
+        return real(e, j, i, t)
+
+    E.cell_volume_ij = counting
+    try:
+        out = E.free_edge_outflow(eta, {}, tables, {"E"}, 0.04, 0.5)
+    finally:
+        E.cell_volume_ij = real
+    assert calls[0] == (2, 4) and all(c == (2, 4) for c in calls)
+    assert out > 0.0
