@@ -145,8 +145,11 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     saveint = float(getattr(deck, "saveint", 0.0) or 0.0)
     do_save = out_dir is not None and 0.0 < saveint <= deck.sim_time
     k_save = 1
-    use_cpu = backend in ("cpu", "auto") and not path
+    adv_on = bool(getattr(deck, "advection", False))
+    use_cpu = backend in ("cpu", "auto") and not path and not adv_on
     cpu_note = None
+    if adv_on and backend == "cpu":
+        cpu_note = "advection is numpy-only (no compiled kernel yet)"
     if use_cpu:
         try:
             from .kernel.nit_backend import nit_step_cpu, nit_speed_cpu, nit_track_cpu
@@ -212,14 +215,16 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
                                            face_rule=face_rule, friction=friction, **knobs)
             else:
                 eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
-                                       face_rule=face_rule, friction=friction, **knobs)
+                                       face_rule=face_rule, friction=friction,
+                                       advection=adv_on, **knobs)
         except Exception as e:
             if backend != "auto" or not use_cpu:
                 raise
             use_cpu = False
             cpu_note = str(e)
             eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
-                                   face_rule=face_rule, friction=friction, **knobs)
+                                   face_rule=face_rule, friction=friction,
+                                   advection=adv_on, **knobs)
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         if deck.free:
