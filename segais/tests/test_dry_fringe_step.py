@@ -14,7 +14,7 @@ from _core_util import deck
 G = 9.81
 
 
-@pytest.mark.parametrize("solver", ["acc", "coh", "hyb"])
+@pytest.mark.parametrize("solver", ["acc", "coh", "coc"])
 def test_core_step_ignores_a_dry_fringe_cell(solver):
     z = np.zeros((1, 3))
     d = deck(z, dx=30.0)

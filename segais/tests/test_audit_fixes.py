@@ -1,5 +1,5 @@
 """Fixes from the 2026-12-03 audit: NIT no-data walls, NIT FREE edges, TOML decks on
-HYB keep every input and write their rasters, NIT build cache."""
+the core keep every input and write their rasters, NIT build cache."""
 import json
 import os
 import shutil
@@ -74,7 +74,7 @@ def test_nit_free_edge_drains_and_balances(tmp_path):
 
 
 @pytest.mark.skipif(not HAVE_CXX, reason="no C++ compiler")
-@pytest.mark.parametrize("solver", ["hyb", "coa"])
+@pytest.mark.parametrize("solver", ["coc", "coa"])
 def test_toml_deck_matches_par_deck(tmp_path, solver):
     """A TOML deck must run exactly like the .par it describes (inflow, n grid, start,
     FREE edge) and write its rasters next to the deck."""

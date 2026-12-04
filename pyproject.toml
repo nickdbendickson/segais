@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "segais"
 version = "0.1.0"
-description = "Segais: experimental local-inertial flood solvers (ACC, COA, COC, COH, HYB) and a subgrid reference (NIT)"
+description = "Segais: experimental local-inertial flood solvers (ACC, COC, COA, COH) and a subgrid reference (NIT)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

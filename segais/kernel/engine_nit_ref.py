@@ -25,9 +25,9 @@ def _face_n(n, j, i, j2, i2):
 
 
 def add_source_volume(eta, tables, sources, t, dt):
-    """Add point-source volume. q is m²/s per unit width, as in the HYB deck.
+    """Add point-source volume. q is m²/s per unit width, as in the core decks.
 
-    Volume added is q * dt * dx (the same conversion HYB uses). A negative
+    Volume added is q * dt * dx (the same conversion the core uses). A negative
     ordinate cannot extract more than the water still in the cell.
     Returns the net volume added (m³).
     """
@@ -159,7 +159,7 @@ def limit_outflow(eta, qx, qy, tables, dt):
 
     Without this a draining cell went below zero volume and the clamp in the
     continuity update created water (several % of the volume on a dam break down
-    a slope). Same rule as HYB: a face takes the factor of its donor cell. Works
+    a slope). Same rule as the core: a face takes the factor of its donor cell. Works
     in place on interior faces; boundary faces are 0 here.
     """
     ny, nx = eta.shape
@@ -198,7 +198,7 @@ def depth_from_eta(eta, tables):
 def cell_speed(eta, qx, qy, tables, face_rule="subedge"):
     """Faster-face speed, q / flow depth. Faces shallower than 1 cm are 0.
 
-    Same publication rule as HYB maxVc: a thin face cannot publish a large
+    Same publication rule as the core maxVc: a thin face cannot publish a large
     velocity, and a cell takes the faster of its two faces on each axis.
     """
     eta = np.asarray(eta, float)

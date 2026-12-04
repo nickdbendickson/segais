@@ -1,6 +1,6 @@
 """Strict .par deck subset loader (.par / .asc / .bci / .bdy text decks).
 
-Only keywords the hybrid kernel actually uses are accepted.
+Only keywords the solvers actually use are accepted.
 Anything else raises immediately so a deck cannot silently drop physics.
 """
 import os

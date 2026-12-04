@@ -58,7 +58,7 @@ def test_cpu_bit_identical_to_numpy(solver, fric2d):
     _assert_same(a, b)
 
 
-@pytest.mark.parametrize("solver", ["coa", "hyb"])
+@pytest.mark.parametrize("solver", ["coa", "coc"])
 def test_cpu_bit_identical_one_wide(solver):
     """Degenerate 1-cell-wide grids (FREE edges use the cell's own bed as the inner surface)."""
     for shape in ((1, 25), (25, 1)):
@@ -67,7 +67,7 @@ def test_cpu_bit_identical_one_wide(solver):
         _assert_same(simulate(d, solver, "numpy"), simulate(d, solver, "cpu"))
 
 
-@pytest.mark.parametrize("solver", ["acc", "coh", "hyb"])
+@pytest.mark.parametrize("solver", ["acc", "coh", "coc"])
 def test_thread_count_does_not_change_results(solver):
     d = _mixed_deck(ny=64, nx=57)
     runs = [simulate(d, solver, "cpu", threads=t) for t in (1, 2, 3, max(4, os.cpu_count() or 1))]

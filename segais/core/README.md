@@ -1,7 +1,25 @@
 # segais.core: the local-inertial core
 
-Five solvers (`acc`, `coa`, `coc`, `coh`, `hyb`) share one staggered-grid local-inertial step.
+Four solvers (`acc`, `coc`, `coa`, `coh`) share one staggered-grid local-inertial step.
 This package was written from the project's method spec and the published papers cited below.
+
+| solver | what it adds to `acc` | status |
+|---|---|---|
+| `acc` | (local inertial, fixed theta) | default |
+| `coc` | upwind convection, depth ramp | for a dam break on a flat wet bed |
+| `coa` | adaptive theta [S20] | experimental |
+| `coh` | adaptive theta + convection | experimental |
+
+**Field results (2026-12-04).** On two real dam breaks scored against FV1 (Absaraka at 30 and
+90 m against FV1 10 m; Soukup at 8, 16, 32 and 64 m against FV1 8 m and, in the ravine, 4 m),
+none of the CO solvers beat `acc` by a useful margin: paired CSI differences -0.04 to +0.01,
+arrival within 10-20 min, 0-15 % more run time. The adaptive theta (`coa`, `coh`) spreads
+4-9 % more area and arrives 10-20 min earlier; it cost 0.03-0.04 CSI on the flat Absaraka plain.
+The convective term moved arrival by at most 10 min in the steep Soukup ravine at 8 m. Their
+advantage is the analytic wet-bed shock below (Stoker). `hyb` (Froude-switched convection) was
+removed: it matched `acc` within 0.002 CSI everywhere. On real terrain the accuracy lever is the
+grid (NIT sub-grid and barrier scan), not the momentum term. `stats["experimental"]` is true for
+`coa` and `coh`.
 
 ```python
 from pathlib import Path
@@ -44,14 +62,14 @@ with semi-implicit friction, `n_f` the mean of the two cells' Manning n and `|Q|
 `sqrt(q^2 + qp^2)` (2D friction, `qp` the mean of the four transverse faces) or `|q|`. If the
 result would flow up the surface gradient while theta < 1, the face is recomputed with theta = 1.
 
-**Theta.** ACC, COC and HYB use a fixed theta (default 0.7). COA and COH use the adaptive factor
+**Theta.** ACC and COC use a fixed theta (default 0.7). COA and COH use the adaptive factor
 of Sridharan et al. (2020) [S20]: `theta = 1 - (dt/dx) * min(|q|/hf, sqrt(g*hf))`, clamped to
 [0, 1].
 
-**Convection** (COC, COH, HYB). First-order upwind difference of the momentum flux `F = q*u`,
+**Convection** (COC, COH). First-order upwind difference of the momentum flux `F = q*u`,
 `u = q/hf`, along the face direction. A dry or edge neighbour contributes `F = F_this`. It is
-scaled by a ramp: COC/COH `min(1, hf/0.05)`, HYB `clamp((Fr - 0.25)/0.5, 0, 1)` on the face
-Froude number. The ramped change is capped at `|dt*r*C| <= 0.5*|q_w|`.
+scaled by the depth ramp `min(1, hf/0.05)`. Only the along-face term `d(qu)/dx` is
+included (the cross term `d(qv)/dy`, momentum carried around a bend, is not). The ramped change is capped at `|dt*r*C| <= 0.5*|q_w|`.
 
 **Time step** [B10]. `dt = alpha*dx / max over wet cells (sqrt(g*h) + |u|)`, `alpha = min(cfl, 0.7)`,
 `|u|` the fastest face of the cell (faces with hf > 1 cm), `dt <= initial_tstep`, and a step
@@ -149,9 +167,9 @@ The tests check this. The rules that make it hold:
 Stoker wet-bed dam break (h 1.0 / 0.1 m, frictionless, dx = 2.5 m, t = 60 s), relative L1
 error in depth:
 
-| acc | coa | coc | coh | hyb |
-|---|---|---|---|---|
-| 0.151 | 0.151 | 0.016 | 0.078 | 0.096 |
+| acc | coa | coc | coh |
+|---|---|---|---|
+| 0.151 | 0.151 | 0.016 | 0.078 |
 
 Without advection (acc, coa), the middle state is too high (0.63 m against 0.40 m) and the
 shock is too slow. With advection, the middle state depends on theta: coc gives 0.25 / 0.41 /
@@ -160,7 +178,7 @@ conservative across a shock, so coc's good score at theta 0.7 is partly the A12 
 cancelling that error. coh sets theta near 1 on most faces and lands near the theta = 1 value.
 
 Ritter dry-bed front (h0 = 1 m, t = 40 s, front at h > 1 mm) against `2*sqrt(g*h0)*t` = 250.6 m:
-acc -66 %, coa -69 %, coc -42 %, coh -67 %, hyb -40 %.
+acc -66 %, coa -69 %, coc -42 %, coh -67 %.
 
 Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): matches
 `(q n / sqrt(S))^(3/5)` = 0.639226 m to about 1e-15.
@@ -169,7 +187,6 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
 
 1. **Theta keyword.** `Deck` has no `theta` field and the .par loader rejects the keyword, so theta
    comes from `run_deck(..., theta=)`, then a `deck.theta` attribute if one is set, then 0.7.
-   HYB uses the same fixed theta as ACC (default 0.7), so "ACC on slow faces" holds exactly.
 2. **CFL default.** `alpha = min(deck.cfl, 0.7)`. The deck always carries a cfl, and the loaders
    default it to 0.5, so 0.5 is the effective default rather than the spec's 0.7.
 3. **Missing theta neighbour.** Interior faces always have both neighbours in the face array,
@@ -218,16 +235,14 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
 - The Stoker middle state depends on theta. The q-form momentum equation with
   `hf = max(eta) - max(z)` is not conservative across a shock: COC gives 0.25 / 0.41 / 0.47 / 0.51 m
   at theta 0.5 / 0.7 / 0.9 / 1.0 against an exact 0.396 m. ACC without convection gives 0.63 m.
-- HYB's Froude ramp can settle on a sub-critical middle state (h ~0.53 m where the exact Fr is 1.18).
-  Less convection keeps Fr low.
 - A FREE edge does not drain a flat lake at rest (the ghost slope is zero). It needs a bed or surface
   slope toward the edge.
 - The verdict misses a wet-bed dam break on a flat bed for every solver but COC (Stoker case: no
   wetting front, `beta = 0` on every face), even though the depth error there is 2-15 %. The exact
-  middle state is supercritical (Fr 1.18), but ACC, COA, COH and HYB settle on a subcritical one, so
+  middle state is supercritical (Fr 1.18), but ACC, COA and COH settle on a subcritical one, so
   under 2 % of their faces count as supercritical. COC reaches it (31 % of faces) and is flagged.
   The same holds at lab scale: on a 0.4 m dam break over a 0.02 m wet bed, ACC is 0.27 m off a
-  shallow-water reference and passes (1.1 % of faces supercritical), while HYB is flagged (7.0 %).
+  shallow-water reference and passes (1.1 % of faces supercritical).
 - The Ritter dry-bed front lags the exact front by 40-69 % at 40 s. The verdict rejects it
   (median front speed 2.0-4.0 m/s against u_lim = 0.31 m/s).
 - On steep (>3 %) supercritical releases ACC/COC are unstable: use FV1.

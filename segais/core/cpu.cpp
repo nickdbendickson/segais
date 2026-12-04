@@ -22,11 +22,11 @@ extern "C" {
 struct Config {
     int32_t ny, nx;
     int32_t theta_mode;   // 0 fixed, 1 adaptive
-    int32_t ramp;         // 0 none, 1 depth, 2 froude
+    int32_t ramp;         // 0 none, 1 depth
     int32_t fric2d;
     int32_t free_n, free_s, free_e, free_w;
     int32_t cbrt_iters;
-    double dx, theta, g, h_dry, h_max, h_vel, h_ramp, fr_low, fr_high, conv_cap;
+    double dx, theta, g, h_dry, h_max, h_vel, h_ramp, conv_cap;
     // section 9 thresholds, mirrored from params.H_CHECK and params.DROP_RATIO
     // (cpu.py fills them from params, so the two builds cannot disagree)
     double h_check, drop_ratio;
@@ -58,13 +58,7 @@ inline double cap_conv(double dtC, double qw, double conv_cap) {
 // Section 4 before the cap: r*C for one wet face. F, Fw, Fe already resolved.
 inline double conv_rc(const Config& c, double q, double hf, double F, double Fw, double Fe) {
     double C = q > 0 ? (F - Fw) / c.dx : (q < 0 ? (Fe - F) / c.dx : 0.0);
-    double r;
-    if (c.ramp == 1) {
-        r = vmin(hf / c.h_ramp, 1.0);
-    } else {
-        double Fr = (std::fabs(q) / hf) / std::sqrt(c.g * hf);
-        r = clamp((Fr - c.fr_low) / (c.fr_high - c.fr_low), 0.0, 1.0);
-    }
+    const double r = vmin(hf / c.h_ramp, 1.0);   // depth ramp (COC, COH)
     return r * C;
 }
 

@@ -1,7 +1,7 @@
-"""Segais local-inertial core: ACC, COA, COC, COH and HYB on one staggered grid.
+"""Segais local-inertial core: ACC, COC, COA and COH on one staggered grid.
 
     from segais.core import run_deck, SOLVERS
-    stats = run_deck(deck, "coh", backend="auto", out_dir=Path("out"))
+    stats = run_deck(deck, "acc", backend="auto", out_dir=Path("out"))
 
 See README.md in this directory for the method and its references.
 """
