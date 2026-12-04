@@ -196,6 +196,9 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     vcell, rate = speeds()
     hbig = float(h.max()) if h.size else 0.0
     vbig = float(vcell.max()) if vcell.size else 0.0
+    # experimental NIT knobs (2026-12-04), off unless the deck sets them
+    knobs = {"froude_max": float(getattr(deck, "froude_max", 0.0) or 0.0),
+             "h_shallow": float(getattr(deck, "h_shallow", 0.0) or 0.0)}
     while t < deck.sim_time - 1e-12:
         step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule,
                           signals=(vbig, rate, hbig))
@@ -207,22 +210,22 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         try:
             if use_cpu:
                 eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field,
-                                           face_rule=face_rule, friction=friction)
+                                           face_rule=face_rule, friction=friction, **knobs)
             else:
                 eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
-                                       face_rule=face_rule, friction=friction)
+                                       face_rule=face_rule, friction=friction, **knobs)
         except Exception as e:
             if backend != "auto" or not use_cpu:
                 raise
             use_cpu = False
             cpu_note = str(e)
             eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
-                                   face_rule=face_rule, friction=friction)
+                                   face_rule=face_rule, friction=friction, **knobs)
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         if deck.free:
             vol_out += free_edge_outflow(eta, qfree, tables, deck.free, n_field, step,
-                                          face_rule, friction)
+                                          face_rule, friction, **knobs)
         t += step
         vcell, rate = speeds()
         hbig, vbig = track(vcell)
