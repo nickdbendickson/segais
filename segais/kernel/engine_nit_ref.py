@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from .nit_tables import cell_volume, cell_volume_ij, invert_eta_ij
-from .nit_connectivity import face_depths, face_depths_traced
+from .nit_tables import cell_volume, cell_volume_ij, invert_eta_ij, zmean
+from .nit_connectivity import face_depths, face_depths_traced, face_drop
 
 G = 9.81
 
@@ -87,7 +87,7 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound"):
     return (q - dt * G * h * slope) / (1.0 + fric)
 
 
-def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="subedge",
+def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
              friction="compound"):
     """One local-inertial step.
 
@@ -96,10 +96,11 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="subedge",
     qy  : (ny+1, nx) y-discharge
     tables : from build_tables
     path : if True, use the 4-connected flood-fill face depths (same result as "subedge")
-    face_rule : "subedge" (default) or "sill" (see nit_connectivity)
+    face_rule : "slope" (default), "subedge" or "sill" (see nit_connectivity)
     friction : "compound" (default) or "mean" (see face_discharge)
     """
     ny, nx = eta.shape
+    zm = zmean(tables)
     dx = tables["dx"]
     dx_fine = tables["dx_fine"]
     faces_x = tables["faces_x"]
@@ -119,7 +120,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="subedge",
                     eta[j, i], eta[j, i + 1], dem_blocks[j, i], dem_blocks[j, i + 1],
                     axis="x", crest=None if crest_x is None else crest_x[j, i + 1])
             else:
-                d = face_depths(eta[j, i], eta[j, i + 1], faces_x[j, i + 1], face_rule)
+                d = face_depths(eta[j, i], eta[j, i + 1], faces_x[j, i + 1], face_rule,
+                                zm[j, i], zm[j, i + 1])
             slope = (eta[j, i + 1] - eta[j, i]) / dx
             qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, _face_n(n, j, i, j, i + 1),
                                               dt, dx, dx_fine, friction)
@@ -132,7 +134,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="subedge",
                     eta[j, i], eta[j + 1, i], dem_blocks[j, i], dem_blocks[j + 1, i],
                     axis="y", crest=None if crest_y is None else crest_y[j + 1, i])
             else:
-                d = face_depths(eta[j, i], eta[j + 1, i], faces_y[j + 1, i], face_rule)
+                d = face_depths(eta[j, i], eta[j + 1, i], faces_y[j + 1, i], face_rule,
+                                zm[j, i], zm[j + 1, i])
             slope = (eta[j + 1, i] - eta[j, i]) / dx
             qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, _face_n(n, j, i, j + 1, i),
                                               dt, dx, dx_fine, friction)
@@ -195,7 +198,7 @@ def depth_from_eta(eta, tables):
     return np.maximum(np.asarray(eta, float) - tables["zbed"], 0.0)
 
 
-def cell_speed(eta, qx, qy, tables, face_rule="subedge"):
+def cell_speed(eta, qx, qy, tables, face_rule="slope"):
     """Faster-face speed, q / flow depth. Faces shallower than 1 cm are 0.
 
     Same publication rule as the core maxVc: a thin face cannot publish a large
@@ -208,8 +211,12 @@ def cell_speed(eta, qx, qy, tables, face_rule="subedge"):
     vx = np.zeros((ny, nx))
     vy = np.zeros((ny, nx))
 
-    def _axis(el, er, faces, q):
+    zb = zmean(tables)
+
+    def _axis(el, er, zl, zr, faces, q):
         eta_f = np.maximum(el, er)
+        if face_rule == "slope":
+            eta_f = eta_f - face_drop(el, er, zl, zr)
         zmax = faces.max(axis=-1)
         blocked = (zmax >= el) & (zmax >= er) if face_rule == "sill" else False
         h = np.maximum(eta_f[..., None] - faces, 0.0).sum(axis=-1) * dx_fine / dx
@@ -220,17 +227,19 @@ def cell_speed(eta, qx, qy, tables, face_rule="subedge"):
         return out
 
     if nx > 1:
-        v = _axis(eta[:, :-1], eta[:, 1:], tables["faces_x"][:, 1:-1, :], qx[:, 1:-1])
+        v = _axis(eta[:, :-1], eta[:, 1:], zb[:, :-1], zb[:, 1:], tables["faces_x"][:, 1:-1, :],
+                  qx[:, 1:-1])
         vx[:, :-1] = np.maximum(vx[:, :-1], v)
         vx[:, 1:] = np.maximum(vx[:, 1:], v)
     if ny > 1:
-        v = _axis(eta[:-1, :], eta[1:, :], tables["faces_y"][1:-1, :, :], qy[1:-1, :])
+        v = _axis(eta[:-1, :], eta[1:, :], zb[:-1, :], zb[1:, :], tables["faces_y"][1:-1, :, :],
+                  qy[1:-1, :])
         vy[:-1, :] = np.maximum(vy[:-1, :], v)
         vy[1:, :] = np.maximum(vy[1:, :], v)
     return np.hypot(vx, vy)
 
 
-def storage_rate(eta, tables, face_rule="subedge"):
+def storage_rate(eta, tables, face_rule="slope"):
     """Largest sqrt(g h_f / A_store) over the faces (1/s), for the gravity-wave step limit.
 
     Two cells joined by a face of flow depth h_f exchange water at a rate set by the face
@@ -250,9 +259,12 @@ def storage_rate(eta, tables, face_rule="subedge"):
     ny, nx = eta.shape
     best = 0.0
 
-    def _axis(el, er, sl, sr, faces):
+    zb = zmean(tables)
+
+    def _axis(el, er, zl, zr, sl, sr, faces):
         eta_f = np.maximum(el, er)
-        h = np.maximum(eta_f[..., None] - faces, 0.0).sum(axis=-1) * dx_fine / dx
+        eta_h = eta_f - face_drop(el, er, zl, zr) if face_rule == "slope" else eta_f
+        h = np.maximum(eta_h[..., None] - faces, 0.0).sum(axis=-1) * dx_fine / dx
         if face_rule == "sill":
             zmax = faces.max(axis=-1)
             h = np.where((zmax >= el) & (zmax >= er), 0.0, h)
@@ -264,10 +276,10 @@ def storage_rate(eta, tables, face_rule="subedge"):
         return float(r.max()) if r.size else 0.0
 
     if nx > 1:
-        best = max(best, _axis(eta[:, :-1], eta[:, 1:], s[:, :-1], s[:, 1:],
+        best = max(best, _axis(eta[:, :-1], eta[:, 1:], zb[:, :-1], zb[:, 1:], s[:, :-1], s[:, 1:],
                                tables["faces_x"][:, 1:-1, :]))
     if ny > 1:
-        best = max(best, _axis(eta[:-1, :], eta[1:, :], s[:-1, :], s[1:, :],
+        best = max(best, _axis(eta[:-1, :], eta[1:, :], zb[:-1, :], zb[1:, :], s[:-1, :], s[1:, :],
                                tables["faces_y"][1:-1, :, :]))
     return best
 
@@ -278,7 +290,7 @@ def _series_times(series):
     return np.asarray(series[0], float)
 
 
-def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="subedge",
+def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="slope",
                signals=None):
     """Local-inertial step: cfl * dx / max(sqrt(gh), face speed), cfl / storage rate,
     and not past the next hydrograph ordinate. A dry grid uses dt_max.
@@ -337,7 +349,7 @@ def wall_nodata(dem, nodata=-9999.0, valid=None):
     return dem, ok
 
 
-def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="subedge",
+def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="slope",
                       friction="compound"):
     """Drain the FREE edges. Returns the volume that left the grid (m3).
 

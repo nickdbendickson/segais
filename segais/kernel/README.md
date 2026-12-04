@@ -68,6 +68,27 @@ check inside each coarse cell.
   90 m, and the median arrival from 30 to 20 min early at 30 m and from 50 to 10 min early
   at 90 m. Turn off with `domain.sinuosity = false` or `--no-sinuosity`; `stats.json`
   reports the cells and the largest factor.
+- **Face level on sloping cells (`--face-rule slope`, default since 2026-12-04).** A coarse
+  cell holds one level, which on a slope is its surface at the cell centre; at the downstream
+  face the real surface is lower by about half the cell's fall. The old rule (`subedge`) put
+  the higher cell's level on the face, overstating the face depth by about S*dx/2 and conveying
+  too fast: on the Soukup ravine (1-2 % slope) NIT at 16 m arrived 1.2 h early 11 km down.
+  `slope` lowers the face level by half the fall of the mean bed from the upstream cell to the
+  downstream one, never below the mean of the two surfaces (`nit_connectivity.face_drop`; the
+  lowest sub-cell is not used: on flat ground it is a ditch or a pit). Results against FV1:
+
+  | case | CSI subedge -> slope | median arrival subedge -> slope |
+  |---|---|---|
+  | Soukup 16 m (vs FV1 8 m, 12 h) | 0.640 -> 0.647 | 40 -> 10 min early |
+  | Soukup 32 m | 0.524 -> 0.554 | 60 -> 40 min early |
+  | Soukup 64 m | 0.424 -> 0.445 | 50 -> 10 min early |
+  | Absaraka 30 m (vs FV1 10 m, 12 h) | 0.786 -> 0.798 | 20 min early -> 0 |
+  | Absaraka 90 m | 0.695 -> **0.659** | 10 min early -> 20 min late |
+
+  Straight test channel at 50 m cells: water-surface error -0.061 -> -0.040 m; meander -0.063
+  -> -0.053 m. The one loss is Absaraka at 90 m, where a 90 m cell's mean bed folds in roads
+  and field relief. On the Soukup lake plain NIT is still 1-3 h early past km 12 (it was 2-6 h).
+  `--face-rule subedge` gives the old rule.
 - **FREE edges** drain through the cell's own outer face with the same face rule and
   friction as an inner face (before: the cell's mean depth, which backed water up from an
   outlet channel in a wide cell). Only edge cells holding water are visited, so a flood

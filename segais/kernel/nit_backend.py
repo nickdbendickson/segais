@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .nit_tables import zmean
+
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "cpu_kernels_nit.cpp"
 _LIB = None
@@ -32,14 +34,14 @@ def _build():
     passive_openmp()
     lib = ctypes.CDLL(out)
     lib.nit_step_cpu.argtypes = (
-        [ctypes.POINTER(ctypes.c_double)] * 10
+        [ctypes.POINTER(ctypes.c_double)] * 11
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 4
         + [ctypes.c_int] * 2
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     lib.nit_speed_cpu.argtypes = (
-        [ctypes.POINTER(ctypes.c_double)] * 8
+        [ctypes.POINTER(ctypes.c_double)] * 9
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 3
         + [ctypes.c_int]
@@ -69,6 +71,7 @@ def _arrays(tables):
         "fx": np.ascontiguousarray(fx, dtype=np.float64),
         "fy": np.ascontiguousarray(fy, dtype=np.float64),
         "zbed": np.ascontiguousarray(tables["zbed"], dtype=np.float64),
+        "zmean": np.ascontiguousarray(zmean(tables), dtype=np.float64),
         "fxmin": np.ascontiguousarray(fx.min(axis=-1), dtype=np.float64),
         "fymin": np.ascontiguousarray(fy.min(axis=-1), dtype=np.float64),
     }
@@ -76,11 +79,11 @@ def _arrays(tables):
     return c
 
 
-FACE_RULE_CODE = {"subedge": 0, "sill": 1}
+FACE_RULE_CODE = {"subedge": 0, "sill": 1, "slope": 2}
 FRICTION_CODE = {"compound": 0, "mean": 1}
 
 
-def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction="compound"):
+def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="compound"):
     """One NIT step on the CPU kernel. Updates eta, qx, qy in place.
 
     n is a scalar or a coarse-grid Manning field. face_rule and friction as in
@@ -107,6 +110,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction=
         fy.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         n_cell.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         c["zbed"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        c["zmean"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         c["fxmin"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         c["fymin"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         ny, nx, s.shape[1], fx.shape[-1],
@@ -122,7 +126,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction=
     return eta, qx, qy
 
 
-def nit_speed_cpu(eta, qx, qy, tables, face_rule="subedge"):
+def nit_speed_cpu(eta, qx, qy, tables, face_rule="slope"):
     """(cell speed field, largest storage rate): engine_nit_ref.cell_speed and
     storage_rate from the compiled kernel, in one pass."""
     from .engine_nit_ref import H_CAP, H_DRY, H_VEL
@@ -140,8 +144,8 @@ def nit_speed_cpu(eta, qx, qy, tables, face_rule="subedge"):
     rate = lib.nit_speed_cpu(
         e.ctypes.data_as(P), a.ctypes.data_as(P), b.ctypes.data_as(P), s.ctypes.data_as(P),
         fx.ctypes.data_as(P), fy.ctypes.data_as(P), c["fxmin"].ctypes.data_as(P),
-        c["fymin"].ctypes.data_as(P), ny, nx, s.shape[1], fx.shape[-1],
-        float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
+        c["fymin"].ctypes.data_as(P), c["zmean"].ctypes.data_as(P), ny, nx, s.shape[1],
+        fx.shape[-1], float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         FACE_RULE_CODE[face_rule], H_VEL, H_CAP, H_DRY, v.ctypes.data_as(P))
     return v, float(rate)
 

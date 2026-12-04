@@ -171,3 +171,15 @@ def face_wetted_area(eta_face, faces, dx_fine):
     faces : (r,) array of z_max along the interface
     """
     return float(np.sum(np.maximum(eta_face - faces, 0.0)) * dx_fine)
+
+
+def zmean(tables):
+    """Mean fine bed of each coarse cell (ny, nx), computed once and kept on the tables.
+
+    The "slope" face rule measures a cell's fall from it: the lowest sub-cell is a ditch or
+    pit on flat ground and says nothing about the slope."""
+    z = tables.get("zmean")
+    if z is None or z.shape != tables["zbed"].shape:
+        z = np.asarray(tables["s"], dtype=np.float64).mean(axis=-1)
+        tables["zmean"] = z
+    return z

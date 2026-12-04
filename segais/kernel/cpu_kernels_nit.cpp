@@ -42,16 +42,28 @@ static double invert_eta(const double* s, int nsub, double V, double asub, doubl
     return (V / asub + c) / static_cast<double>(m);
 }
 
+// Face rule "slope" (code 2): the face level is the higher surface lowered by half the
+// fall of the mean bed from the upstream cell to the downstream one, but never below the
+// mean of the two surfaces, and never raised (engine_nit_ref / nit_connectivity.face_drop).
+// A level-pool cell on a slope is level at its own mean; at its downstream face the real
+// surface is lower by about half the cell's fall.
+static inline double face_drop(double eta_l, double eta_r, double zm_l, double zm_r) {
+    double d = eta_l >= eta_r ? 0.5 * (zm_l - zm_r) : 0.5 * (zm_r - zm_l);
+    double cap = 0.5 * std::fabs(eta_l - eta_r);
+    if (d > cap) d = cap;
+    return d > 0.0 ? d : 0.0;
+}
+
 // Sum of sub-edge depths and of depth^(5/3) over one face; false if the face is dry.
 static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, int face_rule,
-                      double* sd, double* sd53) {
+                      double drop, double* sd, double* sd53) {
     if (face_rule == 1) {
         double z_peak = zf[0];
         for (int k = 1; k < nedge; ++k)
             if (zf[k] > z_peak) z_peak = zf[k];
         if (z_peak >= eta_l && z_peak >= eta_r) return false;
     }
-    double eta_f = std::max(eta_l, eta_r);
+    double eta_f = std::max(eta_l, eta_r) - (face_rule == 2 ? drop : 0.0);
     double a = 0.0, b = 0.0;
     for (int k = 0; k < nedge; ++k) {
         double d = eta_f - zf[k];
@@ -65,9 +77,9 @@ static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, i
 // engine_nit_ref.face_discharge
 static double face_q(const double* zf, int nedge, double eta_l, double eta_r, double q,
                      double nf, double dt, double dx, double dx_fine, int face_rule,
-                     int friction) {
+                     int friction, double drop) {
     double sd = 0.0, sd53 = 0.0;
-    if (!face_sums(zf, nedge, eta_l, eta_r, face_rule, &sd, &sd53)) return 0.0;
+    if (!face_sums(zf, nedge, eta_l, eta_r, face_rule, drop, &sd, &sd53)) return 0.0;
     double a = sd * dx_fine;
     if (a <= 1e-9) return 0.0;
     double h = a / dx;
@@ -87,7 +99,7 @@ extern "C" {
 int nit_step_cpu(double* eta, double* qx, double* qy,
                  const double* s_sorted,
                  const double* faces_x, const double* faces_y,
-                 const double* n_cell, const double* zbed,
+                 const double* n_cell, const double* zbed, const double* zmean,
                  const double* fxmin, const double* fymin,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
@@ -110,8 +122,10 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 continue;
             }
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
+            double drop = face_drop(eta[j * nx + i], eta[j * nx + i + 1], zmean[j * nx + i],
+                                    zmean[j * nx + i + 1]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, dx_fine,
-                       face_rule, friction);
+                       face_rule, friction, drop);
         }
     }
 #ifdef _OPENMP
@@ -126,8 +140,10 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 continue;
             }
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
+            double drop = face_drop(eta[j * nx + i], eta[(j + 1) * nx + i], zmean[j * nx + i],
+                                    zmean[(j + 1) * nx + i]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, dx_fine,
-                       face_rule, friction);
+                       face_rule, friction, drop);
         }
     }
     // Positivity (engine_nit_ref.limit_outflow): a cell cannot send more water than it
@@ -199,14 +215,14 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
 // |q| / min(h, h_cap) on faces with h >= h_vel); the return value is the largest
 // sqrt(g h / A_store) over faces with h > h_dry (see storage_rate).
 static double face_h(const double* zf, int nedge, double eta_l, double eta_r, int face_rule,
-                     double dx, double dx_fine) {
+                     double drop, double dx, double dx_fine) {
     if (face_rule == 1) {
         double z_peak = zf[0];
         for (int k = 1; k < nedge; ++k)
             if (zf[k] > z_peak) z_peak = zf[k];
         if (z_peak >= eta_l && z_peak >= eta_r) return 0.0;
     }
-    double eta_f = std::max(eta_l, eta_r);
+    double eta_f = std::max(eta_l, eta_r) - (face_rule == 2 ? drop : 0.0);
     double a = 0.0;
     for (int k = 0; k < nedge; ++k) {
         double d = eta_f - zf[k];
@@ -226,7 +242,8 @@ static double wet_area(const double* s, int nsub, double eta, double asub) {
 extern "C" double nit_speed_cpu(const double* eta, const double* qx, const double* qy,
                                 const double* s_sorted, const double* faces_x,
                                 const double* faces_y, const double* fxmin,
-                                const double* fymin, int ny, int nx, int nsub, int nedge,
+                                const double* fymin, const double* zmean, int ny, int nx,
+                                int nsub, int nedge,
                                 double dx, double dx_fine, double asub, int face_rule,
                                 double h_vel, double h_cap, double h_dry, double* vcell) {
     // a face at or below its lowest sub-edge has h = 0 and adds nothing: skipped
@@ -240,7 +257,8 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
             const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
             double el = eta[j * nx + i], er = eta[j * nx + i + 1];
             if (std::max(el, er) <= fxmin[j * (nx + 1) + i + 1]) continue;
-            double h = face_h(zf, nedge, el, er, face_rule, dx, dx_fine);
+            double h = face_h(zf, nedge, el, er, face_rule,
+                              face_drop(el, er, zmean[j * nx + i], zmean[j * nx + i + 1]), dx, dx_fine);
             if (h >= h_vel) {
                 double v = std::fabs(qx[j * (nx + 1) + i + 1]) / std::min(h, h_cap);
                 vx[j * nx + i] = std::max(vx[j * nx + i], v);
@@ -267,7 +285,8 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
             const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
             double el = eta[j * nx + i], er = eta[(j + 1) * nx + i];
             if (std::max(el, er) <= fymin[(j + 1) * nx + i]) continue;
-            double h = face_h(zf, nedge, el, er, face_rule, dx, dx_fine);
+            double h = face_h(zf, nedge, el, er, face_rule,
+                              face_drop(el, er, zmean[j * nx + i], zmean[(j + 1) * nx + i]), dx, dx_fine);
             if (h >= h_vel)
                 vface[j * nx + i] = std::fabs(qy[(j + 1) * nx + i]) / std::min(h, h_cap);
             if (h > h_dry) {
