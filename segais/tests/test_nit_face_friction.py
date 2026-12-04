@@ -139,3 +139,15 @@ def test_free_edge_drains_through_the_channel_by_its_own_conveyance():
         want = face_discharge(d, 0.5, 0.0, 0.03, 1.0, 5.0, 1.0, friction=fr) * 1.0 * 5.0
         assert outs[fr] == pytest.approx(want)
     assert outs["compound"] > outs["mean"]
+
+
+@pytest.mark.skipif(not HAVE_CXX, reason="no C++ compiler")
+@pytest.mark.parametrize("face_rule", ["subedge", "sill"])
+@pytest.mark.parametrize("r", [4, 9])
+def test_compiled_speeds_match_reference(face_rule, r):
+    from segais.kernel.engine_nit_ref import cell_speed, storage_rate
+    from segais.kernel.nit_backend import nit_speed_cpu
+    tables, eta, qx, qy = _random_state(seed=13, r=r, ny=5, nx=6)
+    v, rate = nit_speed_cpu(eta, qx, qy, tables, face_rule)
+    assert np.allclose(v, cell_speed(eta, qx, qy, tables, face_rule), rtol=1e-12, atol=0)
+    assert rate == pytest.approx(storage_rate(eta, tables, face_rule), rel=1e-12)

@@ -173,3 +173,99 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
 }
 
 }
+
+// engine_nit_ref.cell_speed and storage_rate in one pass over the interior faces.
+// vcell (ny*nx) gets each cell's speed (hypot of its faster x and faster y face speed,
+// |q| / min(h, h_cap) on faces with h >= h_vel); the return value is the largest
+// sqrt(g h / A_store) over faces with h > h_dry (see storage_rate).
+static double face_h(const double* zf, int nedge, double eta_l, double eta_r, int face_rule,
+                     double dx, double dx_fine) {
+    if (face_rule == 1) {
+        double z_peak = zf[0];
+        for (int k = 1; k < nedge; ++k)
+            if (zf[k] > z_peak) z_peak = zf[k];
+        if (z_peak >= eta_l && z_peak >= eta_r) return 0.0;
+    }
+    double eta_f = std::max(eta_l, eta_r);
+    double a = 0.0;
+    for (int k = 0; k < nedge; ++k) {
+        double d = eta_f - zf[k];
+        if (d > 0.0) a += d;
+    }
+    return a * dx_fine / dx;
+}
+
+static double wet_area(const double* s, int nsub, double eta, double asub) {
+    int c = 0;
+    for (int k = 0; k < nsub; ++k) {
+        if (s[k] < eta) ++c; else break;           // sorted
+    }
+    return c * asub;
+}
+
+extern "C" double nit_speed_cpu(const double* eta, const double* qx, const double* qy,
+                                const double* s_sorted, const double* faces_x,
+                                const double* faces_y, int ny, int nx, int nsub, int nedge,
+                                double dx, double dx_fine, double asub, int face_rule,
+                                double h_vel, double h_cap, double h_dry, double* vcell) {
+    std::vector<double> vx(static_cast<size_t>(ny) * nx, 0.0), vy(static_cast<size_t>(ny) * nx, 0.0);
+    double best = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(max:best)
+#endif
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx - 1; ++i) {
+            const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
+            double el = eta[j * nx + i], er = eta[j * nx + i + 1];
+            double h = face_h(zf, nedge, el, er, face_rule, dx, dx_fine);
+            if (h >= h_vel) {
+                double v = std::fabs(qx[j * (nx + 1) + i + 1]) / std::min(h, h_cap);
+                vx[j * nx + i] = std::max(vx[j * nx + i], v);
+                vx[j * nx + i + 1] = std::max(vx[j * nx + i + 1], v);
+            }
+            if (h > h_dry) {
+                double ef = std::max(el, er);
+                double al = wet_area(s_sorted + (j * nx + i) * nsub, nsub, ef, asub);
+                double ar = wet_area(s_sorted + (j * nx + i + 1) * nsub, nsub, ef, asub);
+                double a = std::max(std::min(al, ar), asub);
+                double r = std::sqrt(G * std::min(h, h_cap) / a);
+                if (r > best) best = r;
+            }
+        }
+    }
+    // y faces: a row pair per iteration; each thread owns row j's upper face, so the
+    // writes to vy[j] and vy[j + 1] are split into two passes to avoid a race.
+    std::vector<double> vface(static_cast<size_t>(ny > 0 ? ny - 1 : 0) * nx, 0.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(max:best)
+#endif
+    for (int j = 0; j < ny - 1; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
+            double el = eta[j * nx + i], er = eta[(j + 1) * nx + i];
+            double h = face_h(zf, nedge, el, er, face_rule, dx, dx_fine);
+            if (h >= h_vel)
+                vface[j * nx + i] = std::fabs(qy[(j + 1) * nx + i]) / std::min(h, h_cap);
+            if (h > h_dry) {
+                double ef = std::max(el, er);
+                double al = wet_area(s_sorted + (j * nx + i) * nsub, nsub, ef, asub);
+                double ar = wet_area(s_sorted + ((j + 1) * nx + i) * nsub, nsub, ef, asub);
+                double a = std::max(std::min(al, ar), asub);
+                double r = std::sqrt(G * std::min(h, h_cap) / a);
+                if (r > best) best = r;
+            }
+        }
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            double v = 0.0;
+            if (j > 0) v = std::max(v, vface[(j - 1) * nx + i]);
+            if (j < ny - 1) v = std::max(v, vface[j * nx + i]);
+            vcell[j * nx + i] = std::hypot(vx[j * nx + i], v);
+        }
+    }
+    return best;
+}

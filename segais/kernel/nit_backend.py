@@ -38,6 +38,15 @@ def _build():
         + [ctypes.c_int] * 2
     )
     lib.nit_step_cpu.restype = ctypes.c_int
+    lib.nit_speed_cpu.argtypes = (
+        [ctypes.POINTER(ctypes.c_double)] * 6
+        + [ctypes.c_int] * 4
+        + [ctypes.c_double] * 3
+        + [ctypes.c_int]
+        + [ctypes.c_double] * 3
+        + [ctypes.POINTER(ctypes.c_double)]
+    )
+    lib.nit_speed_cpu.restype = ctypes.c_double
     _LIB = lib
     return lib
 
@@ -84,3 +93,27 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction=
     if qy_c is not qy:
         qy[...] = qy_c
     return eta, qx, qy
+
+
+def nit_speed_cpu(eta, qx, qy, tables, face_rule="subedge"):
+    """(cell speed field, largest storage rate): engine_nit_ref.cell_speed and
+    storage_rate from the compiled kernel, in one pass."""
+    from .engine_nit_ref import H_CAP, H_DRY, H_VEL
+    if face_rule not in FACE_RULE_CODE:
+        raise ValueError(f"face rule must be one of {tuple(FACE_RULE_CODE)}, not {face_rule!r}")
+    lib = _build()
+    ny, nx = eta.shape
+    P = ctypes.POINTER(ctypes.c_double)
+    s = np.ascontiguousarray(tables["s"].reshape(ny * nx, -1))
+    fx = np.ascontiguousarray(tables["faces_x"])
+    fy = np.ascontiguousarray(tables["faces_y"])
+    e = np.ascontiguousarray(eta, dtype=np.float64)
+    a = np.ascontiguousarray(qx, dtype=np.float64)
+    b = np.ascontiguousarray(qy, dtype=np.float64)
+    v = np.zeros((ny, nx))
+    rate = lib.nit_speed_cpu(
+        e.ctypes.data_as(P), a.ctypes.data_as(P), b.ctypes.data_as(P), s.ctypes.data_as(P),
+        fx.ctypes.data_as(P), fy.ctypes.data_as(P), ny, nx, s.shape[1], fx.shape[-1],
+        float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
+        FACE_RULE_CODE[face_rule], H_VEL, H_CAP, H_DRY, v.ctypes.data_as(P))
+    return v, float(rate)

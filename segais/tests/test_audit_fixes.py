@@ -115,3 +115,27 @@ def test_nit_cpu_library_is_cached_per_source(tmp_path, monkeypatch):
     assert cpu_backend.compile_cached("nit", str(nit_backend.SRC),
                                       [str(nit_backend.SRC)]) == out
     assert not [p for p in os.listdir(tmp_path / "segais") if p.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("solver", ["nit", "acc"])
+def test_arrival_and_snapshots_in_hours(tmp_path, solver):
+    """NIT writes .inittm / .maxtm (hours) and saveint snapshots like the core solvers, so
+    runs can be compared at matching times."""
+    z = np.full((4, 12), 10.0) - 0.01 * np.arange(12)[None, :]
+    h = np.zeros_like(z)
+    h[:, :3] = 1.0
+    _asc(tmp_path / "dem.asc", z)
+    _asc(tmp_path / "start.asc", h)
+    (tmp_path / "run.par").write_text(
+        "demfile dem.asc\nstartfile start.asc\nfpfric 0.03\nsim_time 1800.0\n"
+        "initial_tstep 2.0\nsaveint 600\ninittm_depth 0.01\ndirroot out\nresroot run\n")
+    assert main(["run", str(tmp_path / "run.par"), "--solver", solver,
+                 "--backend", "numpy"]) == 0
+    arr = _grid(tmp_path / "out" / "run.inittm", None)
+    tmx = _grid(tmp_path / "out" / "run.maxtm", None)
+    assert arr[0, 0] == 0.0                              # wet at the start
+    wet = arr[arr != -9999.0]
+    assert 0.0 < wet.max() <= 0.5                        # hours, not seconds
+    assert (arr[0, 3:] > 0).any() and tmx.max() <= 0.5
+    snaps = sorted((tmp_path / "out").glob("run-*.wd"))
+    assert [p.name for p in snaps] == ["run-0001.wd", "run-0002.wd", "run-0003.wd"]

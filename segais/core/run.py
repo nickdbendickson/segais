@@ -314,8 +314,11 @@ def run_deck(deck, solver, backend="auto", out_dir=None, theta=None, threads=Non
     never = tr.hmax <= 0.0
     write_asc(out / f"{root}.max", tr.hmax, res.valid, deck)
     write_asc(out / f"{root}.maxVc", tr.vmax, res.valid, deck)
-    write_asc(out / f"{root}.inittm", tr.inittm, res.valid, deck)
-    write_asc(out / f"{root}.maxtm", np.where(never, P.NODATA, tr.maxtm), res.valid, deck)
+    # arrival and time of maximum in hours, the convention of .inittm / .maxtm (they were
+    # written in seconds before 2026-12-04)
+    write_asc(out / f"{root}.inittm", np.where(tr.inittm >= 0.0, tr.inittm / 3600.0, P.NODATA),
+              res.valid, deck)
+    write_asc(out / f"{root}.maxtm", np.where(never, P.NODATA, tr.maxtm / 3600.0), res.valid, deck)
     with open(out / f"{root}.stats.json", "w") as f:
         json.dump(res.stats, f, indent=2)
     return res.stats

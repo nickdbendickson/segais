@@ -104,11 +104,19 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     h = depth_from_eta(eta, tables)
     h_max = h.copy()
     vel_max = np.zeros_like(h)
+    # arrival and time of maximum, in seconds while running (written in hours, as
+    # .inittm / .maxtm are elsewhere); -1 = not yet
+    arr_depth = float(getattr(deck, "arr_depth", 0.0) or 0.0)
+    t_arr = np.where(h > arr_depth, 0.0, -1.0)
+    t_max = np.where(h > 0.0, 0.0, -1.0)
+    saveint = float(getattr(deck, "saveint", 0.0) or 0.0)
+    do_save = out_dir is not None and 0.0 < saveint <= deck.sim_time
+    k_save = 1
     use_cpu = backend in ("cpu", "auto") and not path
     cpu_note = None
     if use_cpu:
         try:
-            from .kernel.nit_backend import nit_step_cpu
+            from .kernel.nit_backend import nit_step_cpu, nit_speed_cpu
         except Exception as e:
             if backend == "cpu":
                 raise
@@ -127,9 +135,22 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     cfl = float(deck.cfl if deck.cfl > 0.0 else 0.7)
     last_dt = dt_max
     min_dt = dt_max
+    from .kernel.engine_nit_ref import storage_rate
+
+    def speeds():
+        """(cell speed field, largest storage rate) for the current state."""
+        if use_cpu:
+            return nit_speed_cpu(eta, qx, qy, tables, face_rule)
+        return (cell_speed(eta, qx, qy, tables, face_rule),
+                storage_rate(eta, tables, face_rule))
+
+    vcell, rate = speeds()
     while t < deck.sim_time - 1e-12:
-        step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule)
+        step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule,
+                          signals=(float(vcell.max()) if vcell.size else 0.0, rate))
         step = min(step, deck.sim_time - t)
+        if do_save:
+            step = min(step, k_save * saveint - t)
         if deck.physicalinflow and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         try:
@@ -152,9 +173,18 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             vol_out += free_edge_outflow(eta, qfree, tables, deck.free, n_field, step,
                                           face_rule, friction)
         h = depth_from_eta(eta, tables)
-        h_max = np.maximum(h_max, h)
-        vel_max = np.maximum(vel_max, cell_speed(eta, qx, qy, tables, face_rule))
         t += step
+        up = h > h_max
+        t_max = np.where(up, t, t_max)
+        h_max = np.maximum(h_max, h)
+        t_arr = np.where((t_arr < 0.0) & (h > arr_depth), t, t_arr)
+        vcell, rate = speeds()
+        vel_max = np.maximum(vel_max, vcell)
+        if do_save and t >= k_save * saveint - 1e-9:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            _write_asc(str(out_dir / f"{deck.resroot}-{k_save:04d}.wd"),
+                       np.where(valid, h, NODATA), deck.xll, deck.yll, deck.dx)
+            k_save += 1
         steps += 1
         last_dt = step
         min_dt = min(min_dt, step)
@@ -165,6 +195,9 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         root = str(out_dir / deck.resroot)
         _write_asc(root + ".max", np.where(valid, h_max, NODATA), deck.xll, deck.yll, deck.dx)
         _write_asc(root + ".maxVc", np.where(valid, vel_max, NODATA), deck.xll, deck.yll, deck.dx)
+        for ext, tt in ((".inittm", t_arr), (".maxtm", t_max)):
+            _write_asc(root + ext, np.where(valid & (tt >= 0.0), tt / 3600.0, NODATA),
+                       deck.xll, deck.yll, deck.dx, fmt="%.5f")
     which = "cpu" if use_cpu else "numpy"
     stats = {
         "steps": steps,
