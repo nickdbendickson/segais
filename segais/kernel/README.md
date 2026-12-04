@@ -14,7 +14,9 @@ The NIT subgrid reference solver and the shared build helper. The local-inertial
 
 `segais run deck --solver nit` (`--backend auto|cpu|numpy`, `--face-rule subedge|sill`,
 `--nit-friction compound|mean`, `--path` for the flood-fill trace on NumPy).
-Writes `run.max`, `run.maxVc` and `run.stats.json`. `r=1` is plain local-inertial on the DEM; a
+Writes `run.max`, `run.maxVc`, `run.inittm` (arrival, hours, `h > inittm_depth`), `run.maxtm`
+(time of maximum, hours), `run.stats.json`, and depth snapshots `run-NNNN.wd` every `saveint` s
+when `0 < saveint <= sim_time`. `r=1` is plain local-inertial on the DEM; a
 TOML deck can give `domain.dem_fine` and `domain.r` for the subgrid.
 
 Remaining optional steps: polynomial fits (paper form), a Metal build, and a full connected-component

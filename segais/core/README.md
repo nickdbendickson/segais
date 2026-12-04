@@ -193,7 +193,8 @@ Manning normal depth (theta = 1 ACC, slope 1e-3, n = 0.03, q = 0.5 m^2/s): match
    `(h_new - h_old)*dx^2`.
 10. **Raster tracking.** Max depth, max speed and arrival are sampled at t = 0 and after every
     step. `.maxtm` is the first time the maximum was reached, and -9999 where the cell never
-    held water. `.inittm` uses `h > inittm_depth` (strict).
+    held water. `.inittm` uses `h > inittm_depth` (strict). Both are written in **hours**
+    (seconds before 2026-12-04).
 11. **Stats.** Added keys: `initial_volume_m3`, `threads` and `lia_check`. `backend` is
     "numpy" or "cpu".
 12. **No-data input.** No-data cells get `z = 0` and `n = 0` internally (never read through a
