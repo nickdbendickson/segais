@@ -197,8 +197,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     hbig = float(h.max()) if h.size else 0.0
     vbig = float(vcell.max()) if vcell.size else 0.0
     # experimental NIT knobs (2026-12-04), off unless the deck sets them
-    knobs = {"froude_max": float(getattr(deck, "froude_max", 0.0) or 0.0),
-             "h_shallow": float(getattr(deck, "h_shallow", 0.0) or 0.0)}
+    knobs = {"froude_max": float(getattr(deck, "froude_max", 0.0) or 0.0)}
     while t < deck.sim_time - 1e-12:
         step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule,
                           signals=(vbig, rate, hbig))

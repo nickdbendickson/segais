@@ -54,21 +54,10 @@ static inline double face_drop(double eta_l, double eta_r, double zm_l, double z
     return d > 0.0 ? d : 0.0;
 }
 
-static const double SHALLOW_N_CAP = 2.5;
-
-// engine_nit_ref.shallow_n_factor: n multiplier for a sub-edge of depth d (experimental).
-static inline double shallow_n_factor(double d, double h_shallow) {
-    if (!(h_shallow > 0.0) || d >= h_shallow) return 1.0;
-    double f = std::sqrt(h_shallow / std::max(d, 1e-12));
-    return f < SHALLOW_N_CAP ? f : SHALLOW_N_CAP;
-}
-
 // Sum of sub-edge depths and of depth^(5/3) over one face; false if the face is dry.
-// With h_shallow > 0 each depth^(5/3) is divided by its shallow_n_factor; *nwet counts
-// the wet sub-edges.
+// *nwet counts the wet sub-edges.
 static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, int face_rule,
-                      double drop, double* sd, double* sd53, double h_shallow = 0.0,
-                      int* nwet = nullptr) {
+                      double drop, double* sd, double* sd53, int* nwet = nullptr) {
     if (face_rule == 1) {
         double z_peak = zf[0];
         for (int k = 1; k < nedge; ++k)
@@ -83,8 +72,7 @@ static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, i
         if (d > 0.0) {
             a += d;
             ++w;
-            if (h_shallow > 0.0) b += std::pow(d, 5.0 / 3.0) / shallow_n_factor(d, h_shallow);
-            else b += std::pow(d, 5.0 / 3.0);
+            b += std::pow(d, 5.0 / 3.0);
         }
     }
     *sd = a;
@@ -96,12 +84,10 @@ static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, i
 // engine_nit_ref.face_discharge
 static double face_q(const double* zf, int nedge, double eta_l, double eta_r, double q,
                      double nf, double dt, double dx, double dx_fine, int face_rule,
-                     int friction, double drop, double froude_max = 0.0,
-                     double h_shallow = 0.0) {
+                     int friction, double drop, double froude_max = 0.0) {
     double sd = 0.0, sd53 = 0.0;
     int nwet = 0;
-    if (!face_sums(zf, nedge, eta_l, eta_r, face_rule, drop, &sd, &sd53,
-                   friction == 0 ? h_shallow : 0.0, &nwet)) return 0.0;
+    if (!face_sums(zf, nedge, eta_l, eta_r, face_rule, drop, &sd, &sd53, &nwet)) return 0.0;
     double a = sd * dx_fine;
     if (a <= 1e-9) return 0.0;
     double h = a / dx;
@@ -111,7 +97,7 @@ static double face_q(const double* zf, int nedge, double eta_l, double eta_r, do
         double k = std::max(sd53 * dx_fine / dx, 1e-10);
         fric = G * dt * nf * nf * std::fabs(q) * h / (k * k);
     } else {
-        double ne = h_shallow > 0.0 ? nf * shallow_n_factor(a / (nwet * dx_fine), h_shallow) : nf;
+        double ne = nf;
         fric = G * dt * ne * ne * std::fabs(q) / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
     }
     double qn = (q - dt * G * h * slope) / (1.0 + fric);
@@ -132,7 +118,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
                  double dt, int face_rule, int friction,
-                 double froude_max, double h_shallow) {
+                 double froude_max) {
     // Dry skips, all exact (the full computation gives the same bits):
     //  - a face whose higher surface is at or below its lowest sub-edge has no wet
     //    sub-edge, so face_q returns 0 under either face rule;
@@ -154,7 +140,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double drop = face_drop(eta[j * nx + i], eta[j * nx + i + 1], zmean[j * nx + i],
                                     zmean[j * nx + i + 1]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, dx_fine,
-                       face_rule, friction, drop, froude_max, h_shallow);
+                       face_rule, friction, drop, froude_max);
         }
     }
 #ifdef _OPENMP
@@ -172,7 +158,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double drop = face_drop(eta[j * nx + i], eta[(j + 1) * nx + i], zmean[j * nx + i],
                                     zmean[(j + 1) * nx + i]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, dx_fine,
-                       face_rule, friction, drop, froude_max, h_shallow);
+                       face_rule, friction, drop, froude_max);
         }
     }
     // Positivity (engine_nit_ref.limit_outflow): a cell cannot send more water than it

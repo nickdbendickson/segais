@@ -1,7 +1,6 @@
-"""Unit tests for the Froude cap and shallow-flow n knobs.
+"""Unit tests for the Froude cap knob.
 
-Against the public nit_step(..., froude_max=, h_shallow=) API.
-Draft for Claude to land with the knobs.
+Against the public nit_step(..., froude_max=) API.
 """
 from __future__ import annotations
 
@@ -24,7 +23,7 @@ def test_lake_at_rest_holds_with_cap():
     for _ in range(20):
         eta, qx, qy = nit_step(eta, qx, qy, tables, 0.1,
                                face_rule="slope", friction="compound",
-                               froude_max=1.0, h_shallow=0.05)
+                               froude_max=1.0)
     assert np.allclose(eta, 1.0, atol=1e-10)
     assert np.allclose(qx, 0.0, atol=1e-10)
 

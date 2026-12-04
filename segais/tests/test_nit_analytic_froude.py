@@ -158,6 +158,17 @@ def case_macdonald(nx: int = 120, dx: float = 10.0, slope: float = 0.001,
     return results
 
 
+def test_cap_preserves_normal_depth():
+    """The Froude cap must not thicken a true (sub-critical) normal depth, and it must
+    leave the steady depth identical whether off or on -- the stable analytic invariant
+    behind keeping it on by default."""
+    m = case_macdonald()
+    for fr, v in m.items():
+        assert abs(v["error"]) < 5e-3, (fr, v)
+    h = [m[fr]["h_mid"] for fr in (0.0, 1.0, 0.8)]
+    assert max(h) - min(h) < 1e-9, h
+
+
 def main():
     print("=== Ritter dry-bed (finer, longer) ===")
     r = case_ritter()
