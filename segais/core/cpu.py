@@ -24,7 +24,7 @@ class Config(ctypes.Structure):
         "ny", "nx", "theta_mode", "ramp", "fric2d",
         "free_n", "free_s", "free_e", "free_w", "cbrt_iters")] + \
         [(k, ctypes.c_double) for k in (
-            "dx", "theta", "g", "h_dry", "h_max", "h_vel", "h_ramp", "fr_low", "fr_high",
+            "dx", "theta", "g", "h_dry", "h_max", "h_vel", "h_ramp",
             "conv_cap", "h_check", "drop_ratio")]
 
 
@@ -82,7 +82,7 @@ class CpuBackend:
         c.cbrt_iters = P.CBRT_ITERS
         c.dx, c.theta, c.g = grid.dx, grid.theta, P.G
         c.h_dry, c.h_max, c.h_vel, c.h_ramp = P.H_DRY, P.H_MAX, P.H_VEL, P.H_RAMP
-        c.fr_low, c.fr_high, c.conv_cap = P.FR_LOW, P.FR_HIGH, P.CONV_CAP
+        c.conv_cap = P.CONV_CAP
         c.h_check, c.drop_ratio = P.H_CHECK, P.DROP_RATIO
         self.cfg = c
         self.z = np.ascontiguousarray(grid.z, dtype=np.float64)

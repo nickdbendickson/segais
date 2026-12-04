@@ -5,11 +5,15 @@ published methods (Bates et al. 2010, de Almeida et al. 2012, Sridharan et al. 2
 `segais/core/README.md` for the method, its limits (Cozzolino et al. 2019) and the
 applicability check every run reports.
 
-- **HYB**: local inertial plus a Froude-switched convective term. Default.
-- **ACC**: local inertial with theta weighting.
-- **COA**: ACC with the adaptive weighting factor.
-- **COC**: ACC with a depth-damped convective term. **COH**: COA and COC together.
-- **NIT**: Nithila-style subgrid local-inertial reference (exact volume and face tables).
+- **ACC**: local inertial with theta weighting. Default.
+- **NIT**: Nithila-style subgrid local inertial (exact volume and face tables, hidden-barrier
+  scan, channel sinuosity). The most accurate at a given coarse cell size on real terrain.
+- **COC**: ACC with a depth-damped convective term. Use for a dam break on a flat wet bed.
+- **COA**, **COH** (experimental): ACC and COC with the adaptive weighting factor. On the
+  Absaraka and Soukup dam breaks they scored no better than ACC and spread 4-9 % more.
+
+HYB (Froude-switched convection) was removed on 2026-12-04: it matched ACC within 0.002 CSI
+on every field test.
 
 ## Install
 
@@ -30,7 +34,7 @@ python -m pytest -q
 segais run deck.par
 segais run example.toml --sim-time 86400 --cfl 0.4
 segais run deck.par --solver nit
-segais run deck.par --solver coa          # or acc, coc, coh
+segais run deck.par --solver coc          # or acc, coa, coh
 segais run deck.par --solver acc --theta 1.0
 segais condition deck.toml                # condition the fine DEM as the deck's [terrain] table says
 ```

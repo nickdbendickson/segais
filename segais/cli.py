@@ -5,7 +5,7 @@
     segais run deck.par --solver nit
     segais run deck.par --solver nit --backend cpu
     segais run deck.toml --solver nit --path
-    segais run deck.par --solver coa     (or acc, coc, coh)
+    segais run deck.par --solver coc     (or acc, coa, coh)
     segais condition deck.toml           (condition the fine DEM with SegaisGrid; see segais/grid)
 """
 import argparse
@@ -303,7 +303,7 @@ def _condition(deck_path: Path, out: str | None, name: str | None) -> int:
 
 
 def _run_core(solver: str, deck, backend: str, out_dir: Path) -> dict:
-    """ACC / COA / COC / COH / HYB on segais.core (written from the published methods)."""
+    """ACC / COA / COC / COH on segais.core (written from the published methods)."""
     from .core import run_deck
     return run_deck(deck, solver, backend=backend, out_dir=out_dir)
 
@@ -314,11 +314,11 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="run a deck")
     run.add_argument("deck", help=".par or .toml file")
-    run.add_argument("--solver", default="hyb",
-                     choices=["hyb", "nit", "acc", "coa", "coc", "coh"],
-                     help="hyb (default, Froude-switched convection), acc (local inertial), "
-                          "coa (adaptive theta), coc (damped convection), coh (both), "
-                          "or nit (subgrid reference)")
+    run.add_argument("--solver", default="acc",
+                     choices=["acc", "nit", "coc", "coa", "coh"],
+                     help="acc (default, local inertial), nit (subgrid), coc (with a "
+                          "depth-damped convective term; for dam breaks on a flat wet bed), "
+                          "coa and coh (adaptive theta; experimental)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: 4-connected flood-fill face depths on NumPy (a slow "
                           "cross-check; same result as the default face rule)")
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                      choices=["auto", "numpy", "cpu"],
                      help="auto (compiled CPU when it builds, else NumPy), numpy or cpu")
     run.add_argument("--theta", type=float,
-                     help="weighting factor for acc/coc/hyb (default 0.7; 1 = no weighting)")
+                     help="weighting factor for acc/coc (default 0.7; 1 = no weighting)")
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)

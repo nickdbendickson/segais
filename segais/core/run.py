@@ -131,6 +131,9 @@ def simulate(deck, solver, backend="auto", theta=None, threads=None, log=None,
              on_save=None) -> Result:
     """Run a deck and return the final state, the tracked rasters and the stats."""
     s = P.get_solver(solver)
+    if s.experimental and log:
+        log(f"{s.name} is experimental: on the Absaraka and Soukup tests it scored no better "
+            "than acc and spread more (see segais/core/README.md)")
     grid = make_grid(deck, s, theta)
     ny, nx = grid.z.shape
     dx = grid.dx
@@ -215,6 +218,7 @@ def simulate(deck, solver, backend="auto", theta=None, threads=None, log=None,
         "max_depth_m": float(track.hmax[valid].max()) if valid.any() else 0.0,
         "max_velocity_mps": float(track.vmax[valid].max()) if valid.any() else 0.0,
         "solver": s.name,
+        "experimental": s.experimental,
         "backend": be.name,
         "threads": be.threads,
     }

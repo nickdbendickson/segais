@@ -1,6 +1,6 @@
 """Contract checks for NIT with subgrid (r>1).
 
-Mirrors the closed-lake conservation and tilted-bed direction tests used for HYB.
+Mirrors the closed-lake conservation and tilted-bed direction tests used for the core.
 """
 import numpy as np
 

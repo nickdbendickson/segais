@@ -10,8 +10,6 @@ H_DRY = 1e-3        # a face with flow depth at or below this carries no flow (m
 H_MAX = 10.0        # cap on the flow depth used in friction and pressure (m)
 H_VEL = 0.01        # faces thinner than this add no velocity to dt or maxVc (m)
 H_RAMP = 0.05       # COC/COH convective depth ramp (m)
-FR_LOW = 0.25       # HYB Froude ramp: no convection below this
-FR_HIGH = 0.75      # HYB Froude ramp: full convection above this
 CONV_CAP = 0.5      # |dt*C| <= CONV_CAP * |q_w|
 CFL_MAX = 0.7       # alpha = min(deck cfl, CFL_MAX)
 THETA_DEFAULT = 0.7
@@ -34,7 +32,6 @@ THETA_ADAPTIVE = 1
 # convective ramps
 RAMP_NONE = 0
 RAMP_DEPTH = 1
-RAMP_FROUDE = 2
 
 
 @dataclass(frozen=True)
@@ -43,19 +40,18 @@ class Solver:
     theta_mode: int
     ramp: int
     description: str
+    experimental: bool = False
 
 
 SOLVERS: dict[str, Solver] = {
     "acc": Solver("acc", THETA_FIXED, RAMP_NONE,
                   "local inertial, fixed theta [B10, A12]"),
     "coa": Solver("coa", THETA_ADAPTIVE, RAMP_NONE,
-                  "local inertial, adaptive theta [S20]"),
+                  "local inertial, adaptive theta [S20] (experimental)", experimental=True),
     "coc": Solver("coc", THETA_FIXED, RAMP_DEPTH,
                   "fixed theta + upwind convection, depth ramp"),
     "coh": Solver("coh", THETA_ADAPTIVE, RAMP_DEPTH,
-                  "adaptive theta + upwind convection, depth ramp"),
-    "hyb": Solver("hyb", THETA_FIXED, RAMP_FROUDE,
-                  "fixed theta + upwind convection, Froude ramp"),
+                  "adaptive theta + upwind convection, depth ramp (experimental)", experimental=True),
 }
 
 

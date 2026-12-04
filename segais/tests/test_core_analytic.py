@@ -35,9 +35,9 @@ def stoker(x, t, hL, hR, x0):
 
 
 # Relative L1 error bounds per solver (measured values in the README: acc/coa ~0.15,
-# coc ~0.016, coh ~0.078, hyb ~0.096 at dx = 2.5 m). Local inertia without advection
+# coc ~0.016, coh ~0.078 at dx = 2.5 m). Local inertia without advection
 # moves the shock too slowly, so the bounds are loose and differ by solver.
-STOKER_BOUND = {"acc": 0.25, "coa": 0.25, "coc": 0.05, "coh": 0.15, "hyb": 0.15}
+STOKER_BOUND = {"acc": 0.25, "coa": 0.25, "coc": 0.05, "coh": 0.15}
 
 
 @pytest.mark.parametrize("solver", sorted(SOLVERS))

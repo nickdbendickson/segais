@@ -19,7 +19,7 @@ _LIB = None
 def _build():
     """Compile cpu_kernels_nit.cpp once per source/compiler (cached in ~/.cache/segais).
 
-    Uses the same compiler and OpenMP detection as the HYB build, so Apple clang with
+    Uses the same compiler and OpenMP detection as the core build, so Apple clang with
     Homebrew libomp works, and a missing OpenMP builds a one-core library instead of
     failing. The library is renamed into place, so parallel runs never share a
     half-written file.

@@ -26,7 +26,7 @@ def _read_asc(path):
 
 
 def test_solver_table():
-    assert sorted(SOLVERS) == ["acc", "coa", "coc", "coh", "hyb"]
+    assert sorted(SOLVERS) == ["acc", "coa", "coc", "coh"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -43,7 +43,7 @@ def test_run_deck_from_par(tmp_path, backend):
         "dirroot res\nresroot case\n")
     deck = load_par(tmp_path / "run.par")
     out = tmp_path / "out"
-    st = run_deck(deck, "hyb", backend=backend, out_dir=out)
+    st = run_deck(deck, "coc", backend=backend, out_dir=out)
     for ext in ("max", "maxVc", "inittm", "maxtm", "stats.json"):
         assert (out / f"case.{ext}").is_file(), ext
     for k in (1, 2, 3):
@@ -53,7 +53,7 @@ def test_run_deck_from_par(tmp_path, backend):
                 "final_volume_m3", "mass_error_m3", "max_depth_m", "max_velocity_mps",
                 "solver", "backend", "lia_check"):
         assert key in js, key
-    assert js["solver"] == "hyb" and js["backend"] == backend
+    assert js["solver"] == "coc" and js["backend"] == backend
     assert js["t_end_s"] == 300.0
     assert st["vol_in_m3"] > 0
     assert abs(st["mass_error_m3"]) / st["vol_in_m3"] < 1e-9
@@ -70,3 +70,11 @@ def test_run_deck_rejects_unknown_solver(tmp_path):
     d = Deck(z=np.zeros((3, 3)), n=np.full((3, 3), 0.03), dx=1.0, sim_time=1.0)
     with pytest.raises(ValueError):
         run_deck(d, "nope", backend="numpy", out_dir=tmp_path)
+
+
+def test_hyb_removed_and_adaptive_theta_flagged():
+    from segais.core.params import get_solver
+    with pytest.raises(ValueError):
+        get_solver("hyb")
+    assert get_solver("coa").experimental and get_solver("coh").experimental
+    assert not get_solver("acc").experimental and not get_solver("coc").experimental

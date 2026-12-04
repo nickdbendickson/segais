@@ -1,7 +1,7 @@
 # segais/kernel
 
 The NIT subgrid reference solver and the shared build helper. The local-inertial solvers
-(ACC, COA, COC, COH, HYB) live in `segais/core/`.
+(ACC, COC, COA, COH) live in `segais/core/`.
 
 | File | What it is |
 |---|---|
