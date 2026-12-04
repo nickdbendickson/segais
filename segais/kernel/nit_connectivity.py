@@ -3,7 +3,13 @@
 A face is the common edge of two coarse cells, r sub-edges long, each sub-edge at the higher of
 the two fine pixels that meet there (Nithila Devi and Kuiry 2024, Eq. 11). Face rules:
 
-1. "subedge" (default) — each sub-edge carries the depth of the higher of the two cell
+1. "slope" (default since 2026-12-04) — "subedge" with the face level lowered by half the
+   fall of the mean bed from the upstream cell to the downstream one, never below the mean
+   of the two surfaces (`face_drop`; 0 when the flow runs uphill or across flat ground). A level-pool cell on a slope holds one level
+   for the whole cell, but at its downstream face the real surface is lower by about half
+   the cell's fall, so "subedge" overstates the face depth by S*dx/2 and conveys too fast
+   (a steep ravine filled up to 1.2 h early at 16 m cells). On flat ground the two agree.
+1b. "subedge" — each sub-edge carries the depth of the higher of the two cell
    surfaces above its own sill, max(eta_f - z_k, 0). A slot or channel through a bank conveys
    as soon as the water is above the slot. `face_depths`.
 2. "sill" — the rule NIT used before 2026-12-03: the whole face stays shut until one cell's
@@ -21,15 +27,34 @@ import numpy as np
 from .nit_tables import face_wetted_area
 
 
-FACE_RULES = ("subedge", "sill")
+FACE_RULES = ("subedge", "sill", "slope")
 
 
-def face_depths(eta_left, eta_right, faces, rule="subedge"):
-    """Depth of water over each sub-edge of a face, (r,), under `rule` (see the module notes)."""
+def face_drop(eta_left, eta_right, zmean_left, zmean_right):
+    """How far the "slope" rule lowers a face below the higher surface (m), >= 0.
+
+    Half the fall of the mean bed from the upstream cell (the higher surface; left on a
+    tie) to the downstream one, capped at half the surface difference so the face level
+    never drops below the mean of the two surfaces. Works on scalars or arrays.
+    """
+    el, er = np.asarray(eta_left, float), np.asarray(eta_right, float)
+    zl, zr = np.asarray(zmean_left, float), np.asarray(zmean_right, float)
+    d = np.where(el >= er, 0.5 * (zl - zr), 0.5 * (zr - zl))
+    cap = 0.5 * np.abs(el - er)
+    d = np.where(d > cap, cap, d)
+    return np.where(d > 0.0, d, 0.0)
+
+
+def face_depths(eta_left, eta_right, faces, rule="subedge", zmean_left=None, zmean_right=None):
+    """Depth of water over each sub-edge of a face, (r,), under `rule` (see the module notes).
+
+    "slope" needs the two cells' mean beds (nit_tables.zmean); without them it is "subedge"."""
     faces = np.asarray(faces, float)
     if rule not in FACE_RULES:
         raise ValueError(f"face rule must be one of {FACE_RULES}, not {rule!r}")
     eta_f = max(eta_left, eta_right)
+    if rule == "slope" and zmean_left is not None:
+        eta_f -= float(face_drop(eta_left, eta_right, zmean_left, zmean_right))
     if rule == "sill":
         z_max = float(np.max(faces))
         if z_max >= eta_left and z_max >= eta_right:

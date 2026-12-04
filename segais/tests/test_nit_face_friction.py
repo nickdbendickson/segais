@@ -40,7 +40,7 @@ def test_face_depths_rules():
 def test_path_trace_equals_subedge_rule():
     tables, eta, qx, qy = _random_state()
     a = nit_step(eta, qx, qy, tables, dt=0.5, path=True)
-    b = nit_step(eta, qx, qy, tables, dt=0.5)
+    b = nit_step(eta, qx, qy, tables, dt=0.5, face_rule="subedge")
     for u, v in zip(a, b):
         assert np.allclose(u, v, rtol=0, atol=1e-12)
 

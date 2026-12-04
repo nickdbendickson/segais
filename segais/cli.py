@@ -51,13 +51,13 @@ def _write_stats(directory: Path, resroot: str, stats: dict) -> None:
 
 
 def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str = "auto",
-                 out_dir: Path | None = None, face_rule: str = "subedge",
+                 out_dir: Path | None = None, face_rule: str = "slope",
                  friction: str = "compound"):
     """NIT reference path. Uses fine DEM + r when present; otherwise r=1.
 
     path=True selects the 4-connected flood-fill face depths (NumPy only; same result as the
-    default "subedge" rule, kept as a cross-check). face_rule "subedge" (default) or "sill" (the
-    rule before 2026-12-03), friction "compound" (default) or "mean": see engine_nit_ref.
+    "subedge" rule, kept as a cross-check). face_rule "slope" (default), "subedge" (the rule
+    before 2026-12-04) or "sill" (the rule before 2026-12-03), friction "compound" (default) or "mean": see engine_nit_ref.
     backend "auto" or "cpu" uses the compiled OpenMP kernel.
     Point sources come from the deck (.bci / .bdy). The step is
     cfl * dx / max(sqrt(gh), face speed), held to the next hydrograph time.
@@ -322,9 +322,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--path", action="store_true",
                      help="NIT only: 4-connected flood-fill face depths on NumPy (a slow "
                           "cross-check; same result as the default face rule)")
-    run.add_argument("--face-rule", default="subedge", choices=["subedge", "sill"],
-                     help="NIT only: subedge (default, each sub-edge wets on its own) or sill "
-                          "(face shut until a surface tops its highest sub-edge; the old rule)")
+    run.add_argument("--face-rule", default="slope", choices=["slope", "subedge", "sill"],
+                     help="NIT only: slope (default: subedge with the face level lowered by half "
+                          "the fall between the two cells), subedge (each sub-edge wets on its own "
+                          "at the higher surface; the rule before 2026-12-04) or sill (face shut "
+                          "until a surface tops its highest sub-edge; the rule before 2026-12-03)")
     run.add_argument("--nit-friction", default="compound", choices=["compound", "mean"],
                      help="NIT only: compound (default, summed sub-edge conveyance) or mean "
                           "(Manning on the mean face depth; the old rule)")
