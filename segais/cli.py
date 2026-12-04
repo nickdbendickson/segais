@@ -149,7 +149,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         if deck.free:
-            vol_out += free_edge_outflow(eta, qfree, tables, deck.free, n_field, step)
+            vol_out += free_edge_outflow(eta, qfree, tables, deck.free, n_field, step,
+                                          face_rule, friction)
         h = depth_from_eta(eta, tables)
         h_max = np.maximum(h_max, h)
         vel_max = np.maximum(vel_max, cell_speed(eta, qx, qy, tables, face_rule))

@@ -34,3 +34,11 @@ check inside each coarse cell.
   2025). The older `mean` form, `g dt n^2 |q| / h^(7/3)`, under-conveys a face wet over a
   fraction f of its width by f^(2/3). On a face wet across its full width with one depth the
   two forms are equal.
+- **Time step.** Besides `cfl * dx / max(sqrt(g h), face speed)`, the step is held to
+  `cfl * sqrt(A_store / (g h_f))` on every wet face, where `A_store` is the smaller wet plan
+  area of the two cells at the face level. A channel that fills a small part of a wide cell
+  stores over less than dx^2 and would otherwise slosh between cells (seen at r=25 with a
+  channel split along a row boundary). On fully wet cells this is the usual limit.
+- **FREE edges** drain through the cell's own outer face with the same face rule and
+  friction as an inner face (before: the cell's mean depth, which backed water up from an
+  outlet channel in a wide cell).

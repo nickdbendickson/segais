@@ -105,3 +105,37 @@ def test_exact_inversion_round_trip():
         for (j, i), v in np.ndenumerate(V):
             assert invert_eta_ij(float(v), j, i, tables) == eta[j, i]
     assert np.array_equal(invert_eta(np.zeros_like(vtop), tables), tables["zbed"])
+
+
+def test_storage_rate_full_cell_and_channel_cell():
+    """A fully wet cell gives the usual sqrt(g h) / dx. A channel that fills a fifth of a
+    wide cell stores over a fifth of the plan, so the limit is sqrt(5) times stricter."""
+    from segais.kernel.engine_nit_ref import storage_rate, G
+    r = 5
+    flat = build_tables(np.zeros((r, 2 * r)), r=r, dx_fine=1.0)
+    eta = np.array([[1.0, 1.0]])
+    assert storage_rate(eta, flat) == pytest.approx(np.sqrt(G * 1.0) / 5.0)
+    dem = np.full((r, 2 * r), 2.0)
+    dem[2, :] = 0.0                                 # a one-pixel channel along x
+    chan = build_tables(dem, r=r, dx_fine=1.0)
+    h_f = 1.0 / 5.0                                 # one wet sub-edge of five, 1 m deep
+    assert storage_rate(eta, chan) == pytest.approx(np.sqrt(G * h_f / 5.0))
+
+
+def test_free_edge_drains_through_the_channel_by_its_own_conveyance():
+    """The FREE edge uses the outer face's sub-edges, so a channel that fills a fifth of
+    the cell drains as a channel, not as a sheet 1/5 as deep."""
+    from segais.kernel.engine_nit_ref import free_edge_outflow
+    r = 5
+    dem = np.full((r, 2 * r), 2.0)
+    dem[2, :] = 0.0
+    tables = build_tables(dem, r=r, dx_fine=1.0)
+    outs = {}
+    for fr in ("compound", "mean"):
+        eta = np.array([[1.0, 1.0]])
+        outs[fr] = free_edge_outflow(eta, {"E": np.array([0.5])}, tables, {"E"}, 0.03, 1.0,
+                                     friction=fr)
+        d = np.array([0.0, 0.0, 1.0, 0.0, 0.0])
+        want = face_discharge(d, 0.5, 0.0, 0.03, 1.0, 5.0, 1.0, friction=fr) * 1.0 * 5.0
+        assert outs[fr] == pytest.approx(want)
+    assert outs["compound"] > outs["mean"]

@@ -230,6 +230,48 @@ def cell_speed(eta, qx, qy, tables, face_rule="subedge"):
     return np.hypot(vx, vy)
 
 
+def storage_rate(eta, tables, face_rule="subedge"):
+    """Largest sqrt(g h_f / A_store) over the faces (1/s), for the gravity-wave step limit.
+
+    Two cells joined by a face of flow depth h_f exchange water at a rate set by the face
+    and by how much plan area each cell stores over. A full cell stores over dx^2, which
+    gives the usual dx / sqrt(g h). A subgrid cell that is wet over only part of its plan
+    (a channel in a wide cell) stores over less, so a level difference swings back faster
+    and the explicit step must be shorter: dt <= cfl * sqrt(A_store / (g h_f)). A_store is
+    the smaller of the two cells' wet plan areas at the face level max(eta_l, eta_r), so a
+    dry cell being filled from a deep neighbour is judged by the area it is about to fill,
+    not by its few wet pixels.
+    """
+    eta = np.asarray(eta, float)
+    s = tables["s"]
+    asub = float(tables["asub"])
+    dx = float(tables["dx"])
+    dx_fine = float(tables["dx_fine"])
+    ny, nx = eta.shape
+    best = 0.0
+
+    def _axis(el, er, sl, sr, faces):
+        eta_f = np.maximum(el, er)
+        h = np.maximum(eta_f[..., None] - faces, 0.0).sum(axis=-1) * dx_fine / dx
+        if face_rule == "sill":
+            zmax = faces.max(axis=-1)
+            h = np.where((zmax >= el) & (zmax >= er), 0.0, h)
+        a_l = (sl < eta_f[..., None]).sum(axis=-1) * asub
+        a_r = (sr < eta_f[..., None]).sum(axis=-1) * asub
+        a = np.maximum(np.minimum(a_l, a_r), asub)
+        r = np.sqrt(G * np.minimum(h, H_CAP) / a)
+        r = np.where(h > H_DRY, r, 0.0)
+        return float(r.max()) if r.size else 0.0
+
+    if nx > 1:
+        best = max(best, _axis(eta[:, :-1], eta[:, 1:], s[:, :-1], s[:, 1:],
+                               tables["faces_x"][:, 1:-1, :]))
+    if ny > 1:
+        best = max(best, _axis(eta[:-1, :], eta[1:, :], s[:-1, :], s[1:, :],
+                               tables["faces_y"][1:-1, :, :]))
+    return best
+
+
 def _series_times(series):
     if hasattr(series, "times"):
         return np.asarray(series.times, float)
@@ -249,6 +291,10 @@ def suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, sources, face_rule="subedge"
     dx = float(tables["dx"])
     if signal > 1e-9:
         dt = min(dt, float(cfl) * dx / signal)
+    if hmax > H_DRY:
+        rate = storage_rate(eta, tables, face_rule)
+        if rate > 1e-12:
+            dt = min(dt, float(cfl) / rate)
     for item in sources or ():
         ts = _series_times(item[2])
         nxt = ts[ts > t + 1e-9]
@@ -279,52 +325,66 @@ def wall_nodata(dem, nodata=-9999.0, valid=None):
     return dem, ok
 
 
-def free_edge_outflow(eta, qfree, tables, free, n, dt):
+def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="subedge",
+                      friction="compound"):
     """Drain the FREE edges. Returns the volume that left the grid (m3).
 
-    The FREE edge of segais.core (method spec section 6):
-    the previous edge discharge and the water-surface slope to the inner
-    neighbour are both taken as outward, so the edge only ever drains. The
-    depth is the cell's mean depth (volume / dx^2), and a cell cannot lose
-    more water than it holds. qfree holds each side's last discharge.
+    The FREE edge of segais.core (method spec section 6): the previous edge
+    discharge and the water-surface slope to the inner neighbour are both taken
+    as outward, so the edge only ever drains, and a cell cannot lose more water
+    than it holds. qfree holds each side's last discharge.
+
+    The edge is the cell's own outer face, treated like an inner face: its
+    sub-edge depths at the cell's level (face_rule) and the same friction
+    (face_discharge). Before 2026-12-03 it used the cell's mean depth
+    volume / dx^2, which under-drained a channel that fills part of a wide cell
+    and backed water up from the outlet.
     """
     if not free:
         return 0.0
     eta = np.asarray(eta)
     ny, nx = eta.shape
     dx = float(tables["dx"])
+    dx_fine = float(tables["dx_fine"])
     zbed = tables["zbed"]
+    fx, fy = tables["faces_x"], tables["faces_y"]
     n_field = np.broadcast_to(np.asarray(n, float), (ny, nx))
     out = 0.0
     for side in sorted(free):
         if side == "E":
             cells = [(j, nx - 1) for j in range(ny)]
             inner = [(j, nx - 2) if nx >= 2 else None for j in range(ny)]
+            edge = [fx[j, nx] for j in range(ny)]
         elif side == "W":
             cells = [(j, 0) for j in range(ny)]
             inner = [(j, 1) if nx >= 2 else None for j in range(ny)]
+            edge = [fx[j, 0] for j in range(ny)]
         elif side == "S":
             cells = [(ny - 1, i) for i in range(nx)]
             inner = [(ny - 2, i) if ny >= 2 else None for i in range(nx)]
+            edge = [fy[ny, i] for i in range(nx)]
         elif side == "N":
             cells = [(0, i) for i in range(nx)]
             inner = [(1, i) if ny >= 2 else None for i in range(nx)]
+            edge = [fy[0, i] for i in range(nx)]
         else:
             continue
         q_prev = qfree.get(side)
         if q_prev is None:
             q_prev = np.zeros(len(cells))
         q_now = np.zeros(len(cells))
-        for k, ((j, i), nb) in enumerate(zip(cells, inner)):
+        for k, ((j, i), nb, faces) in enumerate(zip(cells, inner, edge)):
             V = cell_volume_ij(float(eta[j, i]), j, i, tables)
-            hc = V / (dx * dx)
-            if not hc > H_DRY:
+            if not V > 0.0:
                 continue
+            e_c = float(eta[j, i])
+            d = face_depths(e_c, e_c, faces, face_rule)
             e_in = float(eta[nb]) if nb is not None else float(zbed[j, i])
-            hs = min(hc, H_CAP)
             q0 = abs(float(q_prev[k]))
-            q = (q0 + G * dt * hs * abs(float(eta[j, i]) - e_in) / dx) / (
-                1.0 + G * dt * float(n_field[j, i]) ** 2 * q0 / hs ** (7.0 / 3.0))
+            q = face_discharge(d, q0, -abs(e_c - e_in) / dx, float(n_field[j, i]), dt, dx,
+                               dx_fine, friction)
+            if not q > 0.0:
+                continue
             dV = min(q * dt * dx, V)
             eta[j, i] = invert_eta_ij(V - dV, j, i, tables)
             q_now[k] = dV / (dt * dx)
