@@ -55,6 +55,19 @@ check inside each coarse cell.
   sub-cell. Before, it started at the coarse DEM, so a block-mean coarse DEM began the run
   with a film of water over the low part of every cell. A start depth is still measured
   from the coarse DEM.
+- **Channel sinuosity (default since 2026-12-04).** With a fine DEM the run measures how much
+  the channel meanders inside each coarse cell (SegaisGrid `cell_sinuosity`: flow tree on the
+  fine DEM, channel where the upstream area is at least `channel_area`, default 1 km2, path
+  length over the shortest 8-connected path across three coarse cells) and multiplies the
+  cell's Manning n by sinuosity ** `sinuosity_exponent` (default 1.5). A coarse cell sends
+  water across its faces in straight lines at the valley slope, so where the bends are
+  smaller than about three cells it conveys too much and the flood arrives early (van
+  Ormondt et al. 2025, Eq. 26). On a test meander at 50 m cells it brings the water-surface
+  error to that of a straight channel. On the Absaraka dam break (12 h against FV1 at 10 m,
+  with the barrier scan) CSI went from 0.747 to 0.786 at 30 m and from 0.634 to 0.695 at
+  90 m, and the median arrival from 30 to 20 min early at 30 m and from 50 to 10 min early
+  at 90 m. Turn off with `domain.sinuosity = false` or `--no-sinuosity`; `stats.json`
+  reports the cells and the largest factor.
 - **FREE edges** drain through the cell's own outer face with the same face rule and
   friction as an inner face (before: the cell's mean depth, which backed water up from an
   outlet channel in a wide cell). Only edge cells holding water are visited, so a flood

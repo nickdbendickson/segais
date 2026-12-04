@@ -58,6 +58,12 @@ class Deck:
     # (segais.grid Conditioner.auto_crests). Off: auto_crests = False.
     auto_crests: bool = True
     crest_min_height: float = 0.15         # m above both opposite faces to count
+    # NIT with a fine DEM: raise each cell's Manning n by the channel sinuosity the coarse
+    # grid cannot draw, to the power sinuosity_exponent (segais.grid.sinuosity). Off:
+    # sinuosity = False.
+    sinuosity: bool = True
+    sinuosity_exponent: float = 1.5
+    channel_area: float = 1.0e6            # m2 upstream to count as channel
     terrain: dict = field(default_factory=dict)   # the deck's [terrain] table, if any
 
     def __post_init__(self):
