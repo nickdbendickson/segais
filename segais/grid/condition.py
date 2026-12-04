@@ -179,7 +179,7 @@ class Conditioner:
                "status": "raised" if raised else "unchanged"}
         return self._record("crest", rec, self.z, name)
 
-    def auto_crests(self, min_height: float = 0.3) -> dict:
+    def auto_crests(self, min_height: float = 0.15) -> dict:
         """Find barriers hidden inside cells and put them on faces; see crest.barrier_scan."""
         scan = crest.barrier_scan(self.z, self.grid)
         faces = crest.faces_from_scan(scan, min_height)
@@ -313,5 +313,5 @@ def condition_from_config(z_fine, dx_fine: float, r: int, cfg: dict, base_dir=".
                     stat=str(sec.get("stat", "max")), name=label(p))
     sec = cfg.get("auto_crests")
     if sec is not None:
-        c.auto_crests(min_height=float(sec.get("min_height", 0.3)))
+        c.auto_crests(min_height=float(sec.get("min_height", 0.15)))
     return c.result()

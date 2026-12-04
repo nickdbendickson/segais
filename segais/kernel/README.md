@@ -41,6 +41,20 @@ check inside each coarse cell.
   area of the two cells at the face level. A channel that fills a small part of a wide cell
   stores over less than dx^2 and would otherwise slosh between cells (seen at r=25 with a
   channel split along a row boundary). On fully wet cells this is the usual limit.
+- **Hidden barriers (default since 2026-12-04).** With a fine DEM and no `face_crests`, the
+  run scans each coarse cell for a barrier that crosses it (a road or embankment at least
+  `crest_min_height`, default 0.15 m, above both opposite faces) and puts its crossing
+  level on the nearer face (SegaisGrid `auto_crests`). Without it a road that runs through a
+  cell holds no water. On the Absaraka dam break (12 h, scored against FV1 at 10 m) it
+  raised CSI from 0.56 to 0.75 at 30 m and from 0.34 to 0.63 at 90 m. Cutoffs tried there:
+  0.05 m 0.757 / 0.640 (30 m / 90 m), 0.15 m 0.747 / 0.634, 0.3 m 0.712 / 0.584,
+  0.6 m 0.651 / 0.479, 1.0 m 0.577 / 0.396. A culvert under such a road is closed unless
+  a culvert line opens it (`segais condition`). Turn off with `domain.auto_crests = false`
+  or `--no-auto-crests`; `stats.json` reports what the scan raised.
+- **Dry start (since 2026-12-04).** A cell with no start depth starts at its lowest
+  sub-cell. Before, it started at the coarse DEM, so a block-mean coarse DEM began the run
+  with a film of water over the low part of every cell. A start depth is still measured
+  from the coarse DEM.
 - **FREE edges** drain through the cell's own outer face with the same face rule and
   friction as an inner face (before: the cell's mean depth, which backed water up from an
   outlet channel in a wide cell). Only edge cells holding water are visited, so a flood

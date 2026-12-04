@@ -191,7 +191,7 @@ def barrier_scan(z: np.ndarray, grid: FineGrid):
             "side_we": side_we, "side_ns": side_ns}
 
 
-def faces_from_scan(scan: dict, min_height: float = 0.3):
+def faces_from_scan(scan: dict, min_height: float = 0.15):
     """Faces to raise so that each hidden barrier higher than `min_height` holds water.
 
     The barrier's crossing level goes onto the face it is nearer to.

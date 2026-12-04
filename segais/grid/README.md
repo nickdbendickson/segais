@@ -117,7 +117,7 @@ max_cut = 1.0
 lines = "levees.geojson"      # properties may set crest_z
 
 [terrain.auto_crests]
-min_height = 0.3
+min_height = 0.15
 ```
 
 `python -m segais.grid.example DIR` writes a small worked case (a road bank inside

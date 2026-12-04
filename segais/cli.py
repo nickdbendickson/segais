@@ -70,6 +70,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     )
     from .asc import write_asc as _write_asc, NODATA
 
+    auto_rec = None
     # No-data cells become walls so they never take water (they used to be -9999 m pits).
     z_coarse, valid = wall_nodata(deck.z, deck.nodata, deck.valid)
     if deck.z_fine is not None and deck.r > 1:
@@ -81,13 +82,30 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             raise ValueError("no coarse cell has a valid sub-cell")
         z_fine = np.where(np.repeat(np.repeat(valid, deck.r, 0), deck.r, 1), z_fine,
                           float(z_fine.max()))
+        crest_x, crest_y = deck.crest_x, deck.crest_y
+        if crest_x is None and crest_y is None and getattr(deck, "auto_crests", True):
+            # barriers hidden inside coarse cells go onto the nearer face; without this a
+            # road or embankment that runs through a cell is no barrier at all
+            from .grid.condition import Conditioner
+            tc = time.perf_counter()
+            cond = Conditioner(z_fine, dx_fine=deck.dx_fine, r=deck.r, nodata=None)
+            auto_rec = cond.auto_crests(min_height=float(getattr(deck, "crest_min_height", 0.15)))
+            crest_x, crest_y = cond.result().face_crests()
+            auto_rec = {k: auto_rec[k] for k in ("cells_with_hidden_barrier", "faces_raised",
+                                                  "largest_leak_m", "min_height_m")}
+            auto_rec["scan_s"] = time.perf_counter() - tc
         tables = build_tables(z_fine, r=deck.r, dx_fine=deck.dx_fine,
-                              crest_x=deck.crest_x, crest_y=deck.crest_y)
+                              crest_x=crest_x, crest_y=crest_y)
     else:
         tables = build_tables(z_coarse, r=1, dx_fine=deck.dx)
-    h0 = deck.h0 if deck.h0 is not None else 0.0
-    # start surface: the coarse DEM plus the start depth, as before; walls start dry
-    eta = np.where(valid, z_coarse + h0, tables["zbed"])
+    h0 = np.broadcast_to(np.asarray(deck.h0 if deck.h0 is not None else 0.0, float),
+                         z_coarse.shape)
+    # Start surface: dry cells sit at their lowest sub-cell. A start depth is measured from
+    # the coarse DEM, as before (never below the lowest sub-cell). Before 2026-12-04 a dry
+    # cell started at the coarse DEM, so a block-mean coarse DEM over a fine DEM began the
+    # run with a film of water over the lower part of every cell.
+    eta = np.where(valid & (h0 > 0.0), np.maximum(z_coarse + h0, tables["zbed"]),
+                   tables["zbed"])
     for j, i, _s in deck.sources:
         if not valid[j, i]:
             raise ValueError(f"source cell ({j}, {i}) is a no-data cell")
@@ -229,6 +247,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         "solver": "nit",
         "face_rule": "path" if (path and not use_cpu) else face_rule,
         "friction": friction,
+        "auto_crests": auto_rec if auto_rec is not None else "off",
     }
     if cpu_note and which == "numpy" and backend == "auto":
         stats["backend_note"] = cpu_note
@@ -293,6 +312,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--nit-friction", default="compound", choices=["compound", "mean"],
                      help="NIT only: compound (default, summed sub-edge conveyance) or mean "
                           "(Manning on the mean face depth; the old rule)")
+    run.add_argument("--no-auto-crests", action="store_true",
+                     help="NIT: do not move barriers hidden inside coarse cells onto faces")
+    run.add_argument("--crest-min-height", type=float,
+                     help="NIT: height a hidden barrier must stand above both opposite faces "
+                          "to be moved onto a face (default 0.15 m)")
     run.add_argument("--backend", default="auto",
                      choices=["auto", "numpy", "cpu"],
                      help="auto (compiled CPU when it builds, else NumPy), numpy or cpu")
@@ -334,6 +358,10 @@ def main(argv: list[str] | None = None) -> int:
             deck.theta = float(args.theta)
         out_dir = deck_path.parent / deck.dirroot
 
+        if args.no_auto_crests:
+            deck.auto_crests = False
+        if args.crest_min_height is not None:
+            deck.crest_min_height = float(args.crest_min_height)
         if args.solver == "nit":
             stats = _run_nit_ref(
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,
