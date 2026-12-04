@@ -1,4 +1,4 @@
-"""Terrain conditioning for sub-grid tables.
+"""SegaisGrid: terrain conditioning for sub-grid tables.
 
 A sub-grid solver reads cell storage V(eta) and face profiles from a fine DEM, so the fine
 DEM must keep its true storage while the cell faces carry the right connectivity. The
@@ -9,6 +9,6 @@ water surface are estimated and lowered. Every edit is logged with its volume ch
 See README.md in this folder for the methods and their sources.
 """
 from .condition import Conditioner, Conditioned, condition_from_config
-from .grid import FineGrid
+from .finegrid import FineGrid
 
 __all__ = ["Conditioner", "Conditioned", "FineGrid", "condition_from_config"]

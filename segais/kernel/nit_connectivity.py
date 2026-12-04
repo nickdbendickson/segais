@@ -60,7 +60,7 @@ def face_wetted_area_traced(eta_left, eta_right, dem_left, dem_right, dx_fine, a
     as this function once did, left every dry cell dry for ever.
     The return is an area: sum of depth over the higher sill times dx_fine,
     not a wet length. crest, when given, is a minimum spill level for the whole face
-    (a levee or road crest placed on the face by segais.terrain).
+    (a levee or road crest placed on the face by SegaisGrid, segais.grid).
     """
     seed_l = dem_left < eta_left
     seed_r = dem_right < eta_right

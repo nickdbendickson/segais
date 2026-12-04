@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from .crest import face_inverts
-from .grid import FineGrid
+from .finegrid import FineGrid
 
 
 def _blocks(z, grid: FineGrid):

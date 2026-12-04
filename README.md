@@ -37,7 +37,7 @@ segais condition deck.toml                # condition the fine DEM as the deck's
 
 `segais condition` prepares a fine DEM for the subgrid tables (small-sink filter, culvert slots,
 channel plugs, levee and road crests on cell faces, river beds under open water) and reports what
-it changed. See `segais/terrain/README.md`.
+it changed. See `segais/grid/README.md` (SegaisGrid).
 
 `--backend auto` (default) uses the compiled CPU build and falls back to NumPy where there is one.
 Compiled libraries are cached in `~/.cache/segais`. `SEGAIS_THREADS=N` sets the thread count

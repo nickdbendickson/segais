@@ -1,4 +1,6 @@
-# segais.terrain: terrain conditioning for sub-grid tables
+# SegaisGrid: terrain conditioning for sub-grid tables
+
+SegaisGrid is Segais's terrain conditioner (package `segais.grid`, command `segais condition`).
 
 The NIT solver reads two things from the fine DEM: the storage of each coarse cell,
 V(eta), and a bed profile along each coarse face. Ordinary DEM conditioning (wide channel
@@ -118,13 +120,13 @@ lines = "levees.geojson"      # properties may set crest_z
 min_height = 0.3
 ```
 
-`python -m segais.terrain.example DIR` writes a small worked case (a road bank inside
+`python -m segais.grid.example DIR` writes a small worked case (a road bank inside
 coarse cells, a culvert the survey cannot see, a plug in the channel, survey pits) with its
 lines and a deck. On it the raw DEM lets water through the road, the conditioned DEM holds
-it, and the culvert line lets it through again (`tests/test_terrain.py::test_example_end_to_end`).
+it, and the culvert line lets it through again (`tests/test_grid.py::test_example_end_to_end`).
 
 ```python
-from segais.terrain import Conditioner
+from segais.grid import Conditioner
 c = Conditioner(z_fine, dx_fine=1.0, r=10, xll=xll, yll=yll)
 c.filter_sinks()
 c.culvert(culvert_xy)

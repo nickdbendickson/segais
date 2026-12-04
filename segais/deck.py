@@ -50,7 +50,7 @@ class Deck:
     r: int = 1
     dx_fine: float = 0.0
     nodata_fine: float = -9999.0
-    # minimum spill level per coarse face from segais.terrain (-inf = none); NIT only
+    # minimum spill level per coarse face from SegaisGrid (-inf = none); NIT only
     crest_x: np.ndarray | None = None
     crest_y: np.ndarray | None = None
     terrain: dict = field(default_factory=dict)   # the deck's [terrain] table, if any

@@ -6,7 +6,7 @@
     segais run deck.par --solver nit --backend cpu
     segais run deck.toml --solver nit --path
     segais run deck.par --solver coa     (or acc, coc, coh)
-    segais condition deck.toml           (condition the fine DEM; see segais/terrain)
+    segais condition deck.toml           (condition the fine DEM with SegaisGrid; see segais/grid)
 """
 import argparse
 import json
@@ -182,7 +182,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
 
 def _condition(deck_path: Path, out: str | None, name: str | None) -> int:
     """Condition a deck's fine DEM as its [terrain] table says and write the results."""
-    from .terrain import condition_from_config
+    from .grid import condition_from_config
     if deck_path.suffix.lower() != ".toml":
         raise SystemExit("segais condition needs a .toml deck with a [terrain] table")
     deck = load_toml(deck_path)
