@@ -407,7 +407,8 @@ def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="slope",
             if not V > 0.0:
                 continue
             e_c = float(eta[j, i])
-            d = face_depths(e_c, e_c, faces, face_rule)
+            # the strip rules need a neighbour box; an outer face has none
+            d = face_depths(e_c, e_c, faces, "subedge" if face_rule.startswith("strip") else face_rule)
             e_in = float(eta[nb]) if nb is not None else float(zbed[j, i])
             q0 = abs(float(q_prev[k]))
             q = face_discharge(d, q0, -abs(e_c - e_in) / dx, float(n_field[j, i]), dt, dx,

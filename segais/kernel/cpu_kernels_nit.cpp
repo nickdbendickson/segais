@@ -94,6 +94,68 @@ static double face_q(const double* zf, int nedge, double eta_l, double eta_r, do
     return (q - dt * G * h * slope) / (1.0 + fric);
 }
 
+
+// Face rules "strip" (3) and "strip_lin" (4): conveyance from the fine pixels between the
+// two cell centres, not only the pixels on the face line (after van Ormondt et al. 2025,
+// GMD 18:843, whose subgrid tables cover the box from cell centre to cell centre). The box
+// is split at the face into the upstream half and the downstream half; each half and the
+// face line itself give a mean depth h and a mean depth^(5/3) k, and the face takes the
+// piece with the smallest k (the bottleneck). "strip" holds the higher surface over the
+// whole box; "strip_lin" lets the surface fall linearly from one cell centre to the other.
+// blk_l / blk_r are the r x r fine blocks of the two cells ([row][col]); axis 0 = x face
+// (flow along columns), 1 = y face (flow along rows). Returns false when the face is dry.
+static bool strip_hk(const double* zf, int nedge, const double* blk_l, const double* blk_r,
+                     int r, int axis, double eta_l, double eta_r, int lin,
+                     double* h_out, double* k_out) {
+    double eta_u = std::max(eta_l, eta_r);
+    double a = 0.0, b = 0.0;
+    for (int e = 0; e < nedge; ++e) {
+        double d = eta_u - zf[e];
+        if (d > 0.0) { a += d; b += std::pow(d, 5.0 / 3.0); }
+    }
+    double h = a / nedge, k = b / nedge;
+    if (!(k > 0.0)) return false;
+    double half = 0.5 * r;
+    for (int side = 0; side < 2; ++side) {
+        const double* blk = side == 0 ? blk_l : blk_r;
+        double sa = 0.0, sb = 0.0;
+        int cnt = 0;
+        for (int c = 0; c < r; ++c) {
+            double p = c + 0.5;                       // pixel centre along the flow
+            if (side == 0 ? (p < half) : (p > half)) continue;
+            double tpos = side == 0 ? (p - half) / r : (half + p) / r;
+            double lev = lin ? eta_l + (eta_r - eta_l) * tpos : eta_u;
+            for (int l = 0; l < r; ++l) {
+                double z = axis == 0 ? blk[l * r + c] : blk[c * r + l];
+                double d = lev - z;
+                if (d > 0.0) { sa += d; sb += std::pow(d, 5.0 / 3.0); }
+                ++cnt;
+            }
+        }
+        if (cnt == 0) continue;
+        double kk = sb / cnt;
+        if (kk < k) { k = kk; h = sa / cnt; }
+    }
+    if (!(k > 0.0) || !(h > 0.0)) return false;
+    *h_out = h;
+    *k_out = k;
+    return true;
+}
+
+static double face_q_hk(double h, double k, double eta_l, double eta_r, double q, double nf,
+                        double dt, double dx, int friction) {
+    if (h * dx <= 1e-9) return 0.0;
+    double slope = (eta_r - eta_l) / dx;
+    double fric;
+    if (friction == 0) {
+        double kk = std::max(k, 1e-10);
+        fric = G * dt * nf * nf * std::fabs(q) * h / (kk * kk);
+    } else {
+        fric = G * dt * nf * nf * std::fabs(q) / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
+    }
+    return (q - dt * G * h * slope) / (1.0 + fric);
+}
+
 extern "C" {
 
 int nit_step_cpu(double* eta, double* qx, double* qy,
@@ -103,7 +165,8 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                  const double* fxmin, const double* fymin,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
-                 double dt, int face_rule, int friction) {
+                 double dt, int face_rule, int friction,
+                 const double* blocks, int r) {
     // Dry skips, all exact (the full computation gives the same bits):
     //  - a face whose higher surface is at or below its lowest sub-edge has no wet
     //    sub-edge, so face_q returns 0 under either face rule;
@@ -122,6 +185,17 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 continue;
             }
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
+            if (face_rule >= 3) {
+                double h, k;
+                if (!strip_hk(zf, nedge, blocks + (size_t)(j * nx + i) * r * r,
+                              blocks + (size_t)(j * nx + i + 1) * r * r, r, 0,
+                              eta[j * nx + i], eta[j * nx + i + 1], face_rule == 4, &h, &k)) {
+                    q = 0.0;
+                    continue;
+                }
+                q = face_q_hk(h, k, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, friction);
+                continue;
+            }
             double drop = face_drop(eta[j * nx + i], eta[j * nx + i + 1], zmean[j * nx + i],
                                     zmean[j * nx + i + 1]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, dx_fine,
@@ -140,6 +214,17 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 continue;
             }
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
+            if (face_rule >= 3) {
+                double h, k;
+                if (!strip_hk(zf, nedge, blocks + (size_t)(j * nx + i) * r * r,
+                              blocks + (size_t)((j + 1) * nx + i) * r * r, r, 1,
+                              eta[j * nx + i], eta[(j + 1) * nx + i], face_rule == 4, &h, &k)) {
+                    q = 0.0;
+                    continue;
+                }
+                q = face_q_hk(h, k, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, friction);
+                continue;
+            }
             double drop = face_drop(eta[j * nx + i], eta[(j + 1) * nx + i], zmean[j * nx + i],
                                     zmean[(j + 1) * nx + i]);
             q = face_q(zf, nedge, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, dx_fine,
@@ -245,7 +330,8 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
                                 const double* fymin, const double* zmean, int ny, int nx,
                                 int nsub, int nedge,
                                 double dx, double dx_fine, double asub, int face_rule,
-                                double h_vel, double h_cap, double h_dry, double* vcell) {
+                                double h_vel, double h_cap, double h_dry, double* vcell,
+                                const double* blocks, int r) {
     // a face at or below its lowest sub-edge has h = 0 and adds nothing: skipped
     std::vector<double> vx(static_cast<size_t>(ny) * nx, 0.0), vy(static_cast<size_t>(ny) * nx, 0.0);
     double best = 0.0;
@@ -257,8 +343,15 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
             const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
             double el = eta[j * nx + i], er = eta[j * nx + i + 1];
             if (std::max(el, er) <= fxmin[j * (nx + 1) + i + 1]) continue;
-            double h = face_h(zf, nedge, el, er, face_rule,
-                              face_drop(el, er, zmean[j * nx + i], zmean[j * nx + i + 1]), dx, dx_fine);
+            double h, kk;
+            if (face_rule >= 3) {
+                if (!strip_hk(zf, nedge, blocks + (size_t)(j * nx + i) * r * r,
+                              blocks + (size_t)(j * nx + i + 1) * r * r, r, 0, el, er,
+                              face_rule == 4, &h, &kk)) h = 0.0;
+            } else {
+                h = face_h(zf, nedge, el, er, face_rule,
+                           face_drop(el, er, zmean[j * nx + i], zmean[j * nx + i + 1]), dx, dx_fine);
+            }
             if (h >= h_vel) {
                 double v = std::fabs(qx[j * (nx + 1) + i + 1]) / std::min(h, h_cap);
                 vx[j * nx + i] = std::max(vx[j * nx + i], v);
@@ -285,8 +378,15 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
             const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
             double el = eta[j * nx + i], er = eta[(j + 1) * nx + i];
             if (std::max(el, er) <= fymin[(j + 1) * nx + i]) continue;
-            double h = face_h(zf, nedge, el, er, face_rule,
-                              face_drop(el, er, zmean[j * nx + i], zmean[(j + 1) * nx + i]), dx, dx_fine);
+            double h, kk;
+            if (face_rule >= 3) {
+                if (!strip_hk(zf, nedge, blocks + (size_t)(j * nx + i) * r * r,
+                              blocks + (size_t)((j + 1) * nx + i) * r * r, r, 1, el, er,
+                              face_rule == 4, &h, &kk)) h = 0.0;
+            } else {
+                h = face_h(zf, nedge, el, er, face_rule,
+                           face_drop(el, er, zmean[j * nx + i], zmean[(j + 1) * nx + i]), dx, dx_fine);
+            }
             if (h >= h_vel)
                 vface[j * nx + i] = std::fabs(qy[(j + 1) * nx + i]) / std::min(h, h_cap);
             if (h > h_dry) {
