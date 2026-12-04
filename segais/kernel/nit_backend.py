@@ -32,14 +32,14 @@ def _build():
     passive_openmp()
     lib = ctypes.CDLL(out)
     lib.nit_step_cpu.argtypes = (
-        [ctypes.POINTER(ctypes.c_double)] * 7
+        [ctypes.POINTER(ctypes.c_double)] * 10
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 4
         + [ctypes.c_int] * 2
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     lib.nit_speed_cpu.argtypes = (
-        [ctypes.POINTER(ctypes.c_double)] * 6
+        [ctypes.POINTER(ctypes.c_double)] * 8
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 3
         + [ctypes.c_int]
@@ -47,8 +47,33 @@ def _build():
         + [ctypes.POINTER(ctypes.c_double)]
     )
     lib.nit_speed_cpu.restype = ctypes.c_double
+    P = ctypes.POINTER(ctypes.c_double)
+    lib.nit_track_cpu.argtypes = [P, P, P, ctypes.c_long, ctypes.c_double, ctypes.c_double,
+                                  P, P, P, P, P, P]
+    lib.nit_track_cpu.restype = ctypes.c_double
     _LIB = lib
     return lib
+
+
+def _arrays(tables):
+    """Contiguous kernel inputs for a table set, built once and kept on the dict:
+    sorted sub-cell levels, faces, lowest sub-cell (zbed) and lowest sub-edge per face."""
+    c = tables.get("_cpu")
+    if c is not None and c["faces_x"] is tables["faces_x"] and c["s_src"] is tables["s"]:
+        return c
+    fx, fy = tables["faces_x"], tables["faces_y"]
+    ny, nx = tables["s"].shape[:2]
+    c = {
+        "s_src": tables["s"], "faces_x": fx,
+        "s": np.ascontiguousarray(tables["s"].reshape(ny * nx, -1), dtype=np.float64),
+        "fx": np.ascontiguousarray(fx, dtype=np.float64),
+        "fy": np.ascontiguousarray(fy, dtype=np.float64),
+        "zbed": np.ascontiguousarray(tables["zbed"], dtype=np.float64),
+        "fxmin": np.ascontiguousarray(fx.min(axis=-1), dtype=np.float64),
+        "fymin": np.ascontiguousarray(fy.min(axis=-1), dtype=np.float64),
+    }
+    tables["_cpu"] = c
+    return c
 
 
 FACE_RULE_CODE = {"subedge": 0, "sill": 1}
@@ -67,9 +92,8 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction=
         raise ValueError(f"friction must be one of {tuple(FRICTION_CODE)}, not {friction!r}")
     lib = _build()
     ny, nx = eta.shape
-    s = np.ascontiguousarray(tables["s"].reshape(ny * nx, -1))
-    fx = np.ascontiguousarray(tables["faces_x"])
-    fy = np.ascontiguousarray(tables["faces_y"])
+    c = _arrays(tables)
+    s, fx, fy = c["s"], c["fx"], c["fy"]
     n_cell = np.ascontiguousarray(np.broadcast_to(np.asarray(n, float), (ny, nx)), dtype=np.float64)
     eta_c = np.ascontiguousarray(eta, dtype=np.float64)
     qx_c = np.ascontiguousarray(qx, dtype=np.float64)
@@ -82,6 +106,9 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="subedge", friction=
         fx.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         fy.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         n_cell.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        c["zbed"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        c["fxmin"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        c["fymin"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         ny, nx, s.shape[1], fx.shape[-1],
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         float(dt), FACE_RULE_CODE[face_rule], FRICTION_CODE[friction],
@@ -104,16 +131,39 @@ def nit_speed_cpu(eta, qx, qy, tables, face_rule="subedge"):
     lib = _build()
     ny, nx = eta.shape
     P = ctypes.POINTER(ctypes.c_double)
-    s = np.ascontiguousarray(tables["s"].reshape(ny * nx, -1))
-    fx = np.ascontiguousarray(tables["faces_x"])
-    fy = np.ascontiguousarray(tables["faces_y"])
+    c = _arrays(tables)
+    s, fx, fy = c["s"], c["fx"], c["fy"]
     e = np.ascontiguousarray(eta, dtype=np.float64)
     a = np.ascontiguousarray(qx, dtype=np.float64)
     b = np.ascontiguousarray(qy, dtype=np.float64)
     v = np.zeros((ny, nx))
     rate = lib.nit_speed_cpu(
         e.ctypes.data_as(P), a.ctypes.data_as(P), b.ctypes.data_as(P), s.ctypes.data_as(P),
-        fx.ctypes.data_as(P), fy.ctypes.data_as(P), ny, nx, s.shape[1], fx.shape[-1],
+        fx.ctypes.data_as(P), fy.ctypes.data_as(P), c["fxmin"].ctypes.data_as(P),
+        c["fymin"].ctypes.data_as(P), ny, nx, s.shape[1], fx.shape[-1],
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         FACE_RULE_CODE[face_rule], H_VEL, H_CAP, H_DRY, v.ctypes.data_as(P))
     return v, float(rate)
+
+
+def nit_track_cpu(eta, zbed, vcell, t, arr_depth, h, h_max, t_max, t_arr, vel_max):
+    """Run-loop bookkeeping in one compiled pass; the arrays h .. vel_max are updated in
+    place and must be C-contiguous float64. Returns (largest depth, largest cell speed).
+
+    h = max(eta - zbed, 0); where h > h_max: h_max = h, t_max = t; where t_arr < 0 and
+    h > arr_depth: t_arr = t; vel_max = max(vel_max, vcell).
+    """
+    lib = _build()
+    P = ctypes.POINTER(ctypes.c_double)
+    out = (h, h_max, t_max, t_arr, vel_max)
+    for a in out:
+        if not (a.flags.c_contiguous and a.dtype == np.float64):
+            raise ValueError("tracking arrays must be C-contiguous float64")
+    e = np.ascontiguousarray(eta, dtype=np.float64)
+    z = np.ascontiguousarray(zbed, dtype=np.float64)
+    v = np.ascontiguousarray(vcell, dtype=np.float64)
+    vmax = ctypes.c_double(0.0)
+    hbig = lib.nit_track_cpu(e.ctypes.data_as(P), z.ctypes.data_as(P), v.ctypes.data_as(P),
+                             e.size, float(t), float(arr_depth),
+                             *[a.ctypes.data_as(P) for a in out], ctypes.byref(vmax))
+    return float(hbig), float(vmax.value)
