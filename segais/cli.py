@@ -197,7 +197,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     hbig = float(h.max()) if h.size else 0.0
     vbig = float(vcell.max()) if vcell.size else 0.0
     # experimental NIT knobs (2026-12-04), off unless the deck sets them
-    knobs = {"froude_max": float(getattr(deck, "froude_max", 0.0) or 0.0)}
+    knobs = {"froude_max": float(getattr(deck, "froude_max", 0.0) or 0.0)}  # deck.froude_max
     while t < deck.sim_time - 1e-12:
         step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule,
                           signals=(vbig, rate, hbig))
@@ -337,6 +337,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--crest-min-height", type=float,
                      help="NIT: height a hidden barrier must stand above both opposite faces "
                           "to be moved onto a face (default 0.15 m)")
+    run.add_argument("--froude-max", type=float,
+                     help="NIT: cap each face |q| at froude_max * h * sqrt(g*h_w) "
+                          "(0 = off, 1.0 recommended for storm / shallow-flow decks)")
     run.add_argument("--no-sinuosity", action="store_true",
                      help="NIT: do not raise channel roughness by the sinuosity the coarse "
                           "cells cannot draw")
@@ -387,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
             deck.sinuosity = False
         if args.crest_min_height is not None:
             deck.crest_min_height = float(args.crest_min_height)
+        if args.froude_max is not None:
+            deck.froude_max = float(args.froude_max)
         if args.solver == "nit":
             stats = _run_nit_ref(
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,

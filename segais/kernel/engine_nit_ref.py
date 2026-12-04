@@ -87,8 +87,7 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude
         k = max(float(np.sum(d ** (5.0 / 3.0))) * dx_fine / dx, 1e-10)
         fric = G * dt * nf * nf * abs(q) * h / (k * k)
     elif friction == "mean":
-        ne = nf
-        fric = G * dt * ne * ne * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
+        fric = G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
     else:
         raise ValueError(f"friction must be one of {FRICTIONS}, not {friction!r}")
     qn = (q - dt * G * h * slope) / (1.0 + fric)

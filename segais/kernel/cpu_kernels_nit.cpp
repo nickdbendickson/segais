@@ -97,8 +97,7 @@ static double face_q(const double* zf, int nedge, double eta_l, double eta_r, do
         double k = std::max(sd53 * dx_fine / dx, 1e-10);
         fric = G * dt * nf * nf * std::fabs(q) * h / (k * k);
     } else {
-        double ne = nf;
-        fric = G * dt * ne * ne * std::fabs(q) / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
+        fric = G * dt * nf * nf * std::fabs(q) / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
     }
     double qn = (q - dt * G * h * slope) / (1.0 + fric);
     if (froude_max > 0.0) {

@@ -94,7 +94,68 @@ def test_cap_cpu_matches_reference():
     assert np.max(np.abs(qy1 - qy2)) < 1e-12
 
 
+# --- end-to-end wiring: the cap must be reachable from a real deck/CLI run ---
+
+def _steep_deck(tmp_path, extra="", dirroot="results"):
+    """A steep 3 x 40 channel (r=4) with a start-depth block upstream and low n, so NIT
+    over-speeds downslope unless the cap bites. Written as a TOML (+ start raster) so the
+    whole loader/run path is exercised; no manual h0/free injection."""
+    from segais.asc import write_asc
+    r, ny, nx = 4, 3, 40
+    coarse = np.tile(2.0 - 0.05 * np.arange(nx) * 10.0, (ny, 1))  # 5% slope, dx=10
+    fine = np.repeat(np.repeat(coarse, r, 0), r, 1)
+    start = np.where(np.arange(nx) < 8, 3.0, 0.0) * np.ones((ny, 1))  # 3 m block, west third
+    write_asc(str(tmp_path / "c.asc"), coarse, 0.0, 0.0, 10.0)
+    write_asc(str(tmp_path / "f.asc"), fine, 0.0, 0.0, 10.0 / r)
+    write_asc(str(tmp_path / "start.asc"), start, 0.0, 0.0, 10.0)
+    (tmp_path / "d.toml").write_text(
+        '[domain]\ndem = "c.asc"\ndem_fine = "f.asc"\nr = 4\nroughness = 0.02\n'
+        'start = "start.asc"\nauto_crests = false\nsinuosity = false\n' + extra
+        + '[time]\nsim_time = 20.0\ninitial_tstep = 0.5\ncfl = 0.4\n'
+        '[output]\nsaveint = 100.0\ndirroot = "' + dirroot + '"\n')
+    return tmp_path / "d.toml"
+
+
+def test_cap_wires_through_toml_and_run(tmp_path):
+    """froude_max in the [domain] table reaches deck.froude_max and actually reaches the
+    step: with the cap on, the run's peak face speed collapses from the NIT over-speed."""
+    from segais.cli import _run_nit_ref
+    from segais.loaders.toml import load_toml
+
+    off = load_toml(_steep_deck(tmp_path))
+    assert off.froude_max == 0.0
+    s_off = _run_nit_ref(off)
+
+    on = load_toml(_steep_deck(tmp_path, extra="froude_max = 1.0\n"))
+    assert on.froude_max == 1.0                      # TOML -> deck field
+    s_on = _run_nit_ref(on)
+
+    assert s_off["max_velocity_mps"] > 10.0          # uncapped NIT over-speeds here
+    assert s_on["max_velocity_mps"] < 0.5 * s_off["max_velocity_mps"]  # cap bites in the run
+    assert s_on["max_velocity_mps"] > 0.0
+
+
+def test_cap_cli_flag_applies(tmp_path):
+    """`--froude-max` on the CLI reaches the run: the capped run writes a lower peak
+    face-speed raster than the default (uncapped) run on the identical deck."""
+    from segais.cli import main
+    from segais.loaders.par import _read_asc
+
+    def run(dirroot, *flags):
+        deck = _steep_deck(tmp_path, dirroot=dirroot)
+        rc = main(["run", str(deck), "--solver", "nit", "--backend", "numpy", *flags])
+        assert rc == 0
+        arr, *_ = _read_asc(tmp_path / dirroot / "run.maxVc")
+        return float(np.nanmax(arr[np.isfinite(arr)]))
+
+    v_off = run("off")
+    v_on = run("on", "--froude-max", "1.0")
+    assert v_off > 10.0            # uncapped over-speeds
+    assert v_on < 0.5 * v_off      # the flag caps it through the CLI
+
+
 if __name__ == "__main__":
+
     test_lake_at_rest_holds_with_cap()
     test_mass_closed()
     test_cap_binds_to_rectangular_limit()
