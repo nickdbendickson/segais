@@ -188,3 +188,37 @@ def test_theta_blend():
     fric = G * dt * n * n * q * 1.0 / 1.0
     assert lo == pytest.approx((th * q - dt * G * 1.0 * slope) / (1.0 + fric))
     assert lo < base
+
+
+def _toml_deck(td, domain_extra=""):
+    from segais.loaders.toml import load_toml
+    ny, nx = 2, 2
+    (td / "dem.asc").write_text(
+        f"ncols {nx}\nnrows {ny}\nxllcorner 0\nyllcorner 0\ncellsize 30\nNODATA_value -9999\n"
+        "100 100.5\n99.5 100\n")
+    (td / "run.toml").write_text(
+        '[domain]\ndem = "dem.asc"\nroughness = 0.05\n' + domain_extra +
+        "\n[time]\nsim_time = 60.0\n")
+    return load_toml(td / "run.toml")
+
+
+def test_default_is_theta_and_gate(tmp_path):
+    """Since 2026-12-05 NIT decks default to theta 0.7 + slope gate (0.002, 0.005); the
+    other two fixes stay off. Both loaders and the bare Deck agree."""
+    from segais.deck import Deck
+    from segais.loaders.par import load_par
+    d = Deck(z=np.zeros((2, 2)), n=np.full((2, 2), 0.05), dx=30.0)
+    assert d.theta_min == 0.7 and d.slope_gate == (0.002, 0.005)
+    assert d.thin_cap == 0.0 and d.fric_seed is False
+    t = _toml_deck(tmp_path)
+    assert t.theta_min == 0.7 and t.slope_gate == (0.002, 0.005)
+    (tmp_path / "run.par").write_text("demfile dem.asc\nfpfric 0.05\nsim_time 60\n")
+    p = load_par(tmp_path / "run.par")
+    assert p.theta_min == 0.7 and p.slope_gate == (0.002, 0.005)
+
+
+def test_toml_can_turn_defaults_off(tmp_path):
+    t = _toml_deck(tmp_path, "theta_min = 0.0\nslope_gate = false\n")
+    assert t.theta_min == 0.0 and t.slope_gate is None
+    t = _toml_deck(tmp_path, "slope_gate = [0.001, 0.01]\n")
+    assert t.slope_gate == (0.001, 0.01)

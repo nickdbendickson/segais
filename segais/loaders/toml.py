@@ -103,6 +103,9 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         sinuosity_exponent=float(domain.get("sinuosity_exponent", 1.5)),
         channel_area=float(domain.get("channel_area", 1.0e6)),
         froude_max=float(domain.get("froude_max", 0.0)),
+        theta_min=float(domain.get("theta_min", 0.7)),
+        slope_gate=(None if domain.get("slope_gate", (0.002, 0.005)) in (None, False, [])
+                    else tuple(float(v) for v in domain.get("slope_gate", (0.002, 0.005)))),
         z_fine=z_fine,
         r=r,
         dx_fine=dx_fine,
