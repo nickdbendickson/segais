@@ -38,7 +38,8 @@ def _build():
         + [ctypes.c_int] * 4
         + [ctypes.c_double] * 4
         + [ctypes.c_int] * 2
-        + [ctypes.c_double]
+        + [ctypes.c_double]          # froude_max
+        + [ctypes.c_int]             # advection
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     lib.nit_speed_cpu.argtypes = (
@@ -85,11 +86,13 @@ FRICTION_CODE = {"compound": 0, "mean": 1}
 
 
 def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="compound",
-                 froude_max=0.0):
+                 froude_max=0.0, advection=False):
     """One NIT step on the CPU kernel. Updates eta, qx, qy in place.
 
-    n is a scalar or a coarse-grid Manning field. face_rule and friction as in
-    engine_nit_ref.nit_step.
+    n is a scalar or a coarse-grid Manning field. face_rule, friction, froude_max and
+    advection as in engine_nit_ref.nit_step; advection adds the convective term d(qu)/dx
+    and reproduces the numpy advection path to rounding (off = bit-identical to the plain
+    kernel).
     """
     if face_rule not in FACE_RULE_CODE:
         raise ValueError(f"face rule must be one of {tuple(FACE_RULE_CODE)}, not {face_rule!r}")
@@ -118,7 +121,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="c
         ny, nx, s.shape[1], fx.shape[-1],
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         float(dt), FACE_RULE_CODE[face_rule], FRICTION_CODE[friction],
-        float(froude_max),
+        float(froude_max), int(bool(advection)),
     )
     if eta_c is not eta:
         eta[...] = eta_c

@@ -18,6 +18,10 @@
 
 static const double G = 9.81;
 
+// Minimum face depth (m) below which the convective term is switched off, so u = q/h
+// cannot blow up on a near-dry face. Mirrors engine_nit_ref.ADV_HMIN exactly.
+static const double ADV_HMIN = 0.05;
+
 static double cell_volume(const double* s, int nsub, double eta, double asub) {
     double v = 0.0;
     for (int k = 0; k < nsub; ++k) {
@@ -81,10 +85,14 @@ static bool face_sums(const double* zf, int nedge, double eta_l, double eta_r, i
     return true;
 }
 
-// engine_nit_ref.face_discharge
+// engine_nit_ref.face_discharge (+ the optional convective term, engine_nit_ref._adv_term).
+// q_up / q_dn are the OLD discharges at the neighbour faces one step up/down-stream (the
+// caller snapshots them before the in-place momentum sweep); the upstream one is picked by
+// the sign of q. advection == 0 reproduces the plain local-inertial face bit-for-bit.
 static double face_q(const double* zf, int nedge, double eta_l, double eta_r, double q,
                      double nf, double dt, double dx, double dx_fine, int face_rule,
-                     int friction, double drop, double froude_max = 0.0) {
+                     int friction, double drop, double froude_max = 0.0,
+                     double q_up = 0.0, double q_dn = 0.0, int advection = 0) {
     double sd = 0.0, sd53 = 0.0;
     int nwet = 0;
     if (!face_sums(zf, nedge, eta_l, eta_r, face_rule, drop, &sd, &sd53, &nwet)) return 0.0;
@@ -99,7 +107,13 @@ static double face_q(const double* zf, int nedge, double eta_l, double eta_r, do
     } else {
         fric = G * dt * nf * nf * std::fabs(q) / std::pow(std::max(h, 1e-6), 7.0 / 3.0);
     }
-    double qn = (q - dt * G * h * slope) / (1.0 + fric);
+    double adv = 0.0;
+    if (advection && h > ADV_HMIN) {
+        double u = q / h;
+        double q_nb = (q >= 0.0) ? q_up : q_dn;
+        adv = u * (q - q_nb) / dx;
+    }
+    double qn = (q - dt * G * h * slope - dt * adv) / (1.0 + fric);
     if (froude_max > 0.0) {
         double qcap = froude_max * h * std::sqrt(G * a / (nwet * dx_fine));
         if (std::fabs(qn) > qcap) qn = qn > 0.0 ? qcap : -qcap;
@@ -117,13 +131,20 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                  int ny, int nx, int nsub, int nedge,
                  double dx, double dx_fine, double asub,
                  double dt, int face_rule, int friction,
-                 double froude_max) {
+                 double froude_max, int advection) {
     // Dry skips, all exact (the full computation gives the same bits):
     //  - a face whose higher surface is at or below its lowest sub-edge has no wet
     //    sub-edge, so face_q returns 0 under either face rule;
     //  - a cell with no outflow keeps limiter factor 1 (its volume is not needed);
     //  - a cell at or below its lowest sub-cell with no net flux ends at that level.
     // fxmin / fymin are the lowest sub-edge of each face (nit_backend caches them).
+    // The convective term reads the two neighbour faces' OLD discharges. The momentum
+    // sweep writes qx/qy in place, so snapshot them first; the plain scheme needs no copy.
+    std::vector<double> qx_old, qy_old;
+    if (advection) {
+        qx_old.assign(qx, qx + static_cast<size_t>(ny) * (nx + 1));
+        qy_old.assign(qy, qy + static_cast<size_t>(ny + 1) * nx);
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -138,8 +159,10 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[j * nx + i + 1]);
             double drop = face_drop(eta[j * nx + i], eta[j * nx + i + 1], zmean[j * nx + i],
                                     zmean[j * nx + i + 1]);
+            double q_up = advection ? qx_old[j * (nx + 1) + i] : 0.0;
+            double q_dn = advection ? qx_old[j * (nx + 1) + i + 2] : 0.0;
             q = face_q(zf, nedge, eta[j * nx + i], eta[j * nx + i + 1], q, nf, dt, dx, dx_fine,
-                       face_rule, friction, drop, froude_max);
+                       face_rule, friction, drop, froude_max, q_up, q_dn, advection);
         }
     }
 #ifdef _OPENMP
@@ -156,8 +179,10 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             double nf = 0.5 * (n_cell[j * nx + i] + n_cell[(j + 1) * nx + i]);
             double drop = face_drop(eta[j * nx + i], eta[(j + 1) * nx + i], zmean[j * nx + i],
                                     zmean[(j + 1) * nx + i]);
+            double q_up = advection ? qy_old[j * nx + i] : 0.0;
+            double q_dn = advection ? qy_old[(j + 2) * nx + i] : 0.0;
             q = face_q(zf, nedge, eta[j * nx + i], eta[(j + 1) * nx + i], q, nf, dt, dx, dx_fine,
-                       face_rule, friction, drop, froude_max);
+                       face_rule, friction, drop, froude_max, q_up, q_dn, advection);
         }
     }
     // Positivity (engine_nit_ref.limit_outflow): a cell cannot send more water than it
