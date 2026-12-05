@@ -93,16 +93,20 @@ def strip_hk(faces, blk_l, blk_r, r, axis, eta_left, eta_right, lin):
     return h, k
 
 
-def face_depths(eta_left, eta_right, faces, rule="subedge", zmean_left=None, zmean_right=None):
+def face_depths(eta_left, eta_right, faces, rule="subedge", zmean_left=None, zmean_right=None,
+                drop_scale=1.0):
     """Depth of water over each sub-edge of a face, (r,), under `rule` (see the module notes).
 
-    "slope" needs the two cells' mean beds (nit_tables.zmean); without them it is "subedge"."""
+    "slope" needs the two cells' mean beds (nit_tables.zmean); without them it is "subedge".
+    drop_scale (0..1) multiplies the "slope" drop (the bed-slope gate, engine_nit_ref
+    slope_gate); 1 is the plain rule."""
     faces = np.asarray(faces, float)
     if rule not in FACE_RULES:
         raise ValueError(f"face rule must be one of {FACE_RULES}, not {rule!r}")
     eta_f = max(eta_left, eta_right)
     if rule == "slope" and zmean_left is not None:
-        eta_f -= float(face_drop(eta_left, eta_right, zmean_left, zmean_right))
+        drop = float(face_drop(eta_left, eta_right, zmean_left, zmean_right))
+        eta_f -= drop if drop_scale == 1.0 else drop_scale * drop
     if rule == "sill":
         z_max = float(np.max(faces))
         if z_max >= eta_left and z_max >= eta_right:

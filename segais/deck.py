@@ -68,6 +68,17 @@ class Deck:
     # (h_w = wet area / wet width). 0 = off (default). Recommended 1.0 for storm /
     # shallow-flow decks where NIT over-speeds; leave off for clean dam-break fronts.
     froude_max: float = 0.0
+    # NIT experimental face fixes (2026-12-05), all off by default; see
+    # engine_nit_ref.nit_step. thin_cap (m): cap sub-edge depths on downhill faces at the
+    # upstream cell's mean wet depth while it is below thin_cap. fric_seed: start a newly
+    # wet face's friction from the steady Manning flux. slope_gate (S_lo, S_hi): scale the
+    # "slope" drop by bed slope (0 below S_lo, 1 above S_hi). theta_min: adaptive upwind
+    # theta blend (Sridharan 2020), theta clipped to [theta_min, 1].
+    thin_cap: float = 0.0
+    thin_slope: float = 0.0                # thin_cap only on faces this steep (fall / dx)
+    fric_seed: bool = False
+    slope_gate: Any = None                 # None or (S_lo, S_hi)
+    theta_min: float = 0.0
     terrain: dict = field(default_factory=dict)   # the deck's [terrain] table, if any
 
     def __post_init__(self):

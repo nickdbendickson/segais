@@ -199,6 +199,13 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     vbig = float(vcell.max()) if vcell.size else 0.0
     # experimental NIT knobs (2026-12-04), off unless the deck sets them
     knobs = {"froude_max": float(getattr(deck, "froude_max", 0.0) or 0.0)}  # deck.froude_max
+    gate = getattr(deck, "slope_gate", None)
+    step_knobs = dict(knobs,
+                      thin_cap=float(getattr(deck, "thin_cap", 0.0) or 0.0),
+                      fric_seed=bool(getattr(deck, "fric_seed", False)),
+                      slope_gate=None if gate is None else (float(gate[0]), float(gate[1])),
+                      theta_min=float(getattr(deck, "theta_min", 0.0) or 0.0),
+                      thin_slope=float(getattr(deck, "thin_slope", 0.0) or 0.0))
     while t < deck.sim_time - 1e-12:
         step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule,
                           signals=(vbig, rate, hbig))
@@ -211,11 +218,11 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             if use_cpu:
                 eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field,
                                            face_rule=face_rule, friction=friction,
-                                           advection=adv_on, **knobs)
+                                           advection=adv_on, **step_knobs)
             else:
                 eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
                                        face_rule=face_rule, friction=friction,
-                                       advection=adv_on, **knobs)
+                                       advection=adv_on, **step_knobs)
         except Exception as e:
             if backend != "auto" or not use_cpu:
                 raise
@@ -223,7 +230,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
             cpu_note = str(e)
             eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
                                    face_rule=face_rule, friction=friction,
-                                   advection=adv_on, **knobs)
+                                   advection=adv_on, **step_knobs)
         if (not deck.physicalinflow) and deck.sources:
             vol_in += add_source_volume(eta, tables, deck.sources, t, step)
         if deck.free:
@@ -345,6 +352,21 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--froude-max", type=float,
                      help="NIT: cap each face |q| at froude_max * h * sqrt(g*h_w) "
                           "(0 = off, 1.0 recommended for storm / shallow-flow decks)")
+    run.add_argument("--thin-cap", type=float,
+                     help="NIT (experimental): cap sub-edge depths on downhill faces at the "
+                          "upstream cell's mean wet depth while it is below this (m); 0 = off")
+    run.add_argument("--thin-slope", type=float,
+                     help="NIT (experimental): with --thin-cap, cap only faces whose mean-bed "
+                          "slope is at least this (0 = every downhill face)")
+    run.add_argument("--fric-seed", action="store_true",
+                     help="NIT (experimental): start a newly wet face's friction from the "
+                          "steady Manning flux")
+    run.add_argument("--slope-gate", type=float, nargs=2, metavar=("S_LO", "S_HI"),
+                     help="NIT (experimental): scale the slope rule's drop by bed slope, "
+                          "0 below S_LO, 1 above S_HI")
+    run.add_argument("--theta-min", type=float,
+                     help="NIT (experimental): adaptive upwind theta blend, theta clipped "
+                          "to [theta_min, 1] (0 = off)")
     run.add_argument("--no-sinuosity", action="store_true",
                      help="NIT: do not raise channel roughness by the sinuosity the coarse "
                           "cells cannot draw")
@@ -397,6 +419,16 @@ def main(argv: list[str] | None = None) -> int:
             deck.crest_min_height = float(args.crest_min_height)
         if args.froude_max is not None:
             deck.froude_max = float(args.froude_max)
+        if args.thin_cap is not None:
+            deck.thin_cap = float(args.thin_cap)
+        if args.thin_slope is not None:
+            deck.thin_slope = float(args.thin_slope)
+        if args.fric_seed:
+            deck.fric_seed = True
+        if args.slope_gate is not None:
+            deck.slope_gate = (float(args.slope_gate[0]), float(args.slope_gate[1]))
+        if args.theta_min is not None:
+            deck.theta_min = float(args.theta_min)
         if args.solver == "nit":
             stats = _run_nit_ref(
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,

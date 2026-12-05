@@ -41,6 +41,9 @@ def _build():
         + [ctypes.c_double]          # froude_max
         + [ctypes.c_int]             # advection
         + [ctypes.POINTER(ctypes.c_double), ctypes.c_int]   # strip: fine blocks, r
+        + [ctypes.c_double, ctypes.c_int, ctypes.c_int,       # thin_cap, fric_seed, gate on
+           ctypes.c_double, ctypes.c_double, ctypes.c_double,  # gate lo, hi, theta_min
+           ctypes.c_double]                                     # thin_slope
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     lib.nit_speed_cpu.argtypes = (
@@ -95,13 +98,15 @@ FRICTION_CODE = {"compound": 0, "mean": 1}
 
 
 def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="compound",
-                 froude_max=0.0, advection=False):
+                 froude_max=0.0, advection=False, thin_cap=0.0, fric_seed=False,
+                 slope_gate=None, theta_min=0.0, thin_slope=0.0):
     """One NIT step on the CPU kernel. Updates eta, qx, qy in place.
 
     n is a scalar or a coarse-grid Manning field. face_rule, friction, froude_max and
     advection as in engine_nit_ref.nit_step; advection adds the convective term d(qu)/dx
     and reproduces the numpy advection path to rounding (off = bit-identical to the plain
-    kernel).
+    kernel). thin_cap, fric_seed, slope_gate and theta_min are the experimental face
+    fixes of engine_nit_ref.nit_step (off by default, bit-identical when off).
     """
     if face_rule not in FACE_RULE_CODE:
         raise ValueError(f"face rule must be one of {tuple(FACE_RULE_CODE)}, not {face_rule!r}")
@@ -134,6 +139,10 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="c
         float(dt), FACE_RULE_CODE[face_rule], FRICTION_CODE[friction],
         float(froude_max), int(bool(advection)),
         c["blocks"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)), c["r"],
+        float(thin_cap), int(bool(fric_seed)), int(slope_gate is not None),
+        float(slope_gate[0]) if slope_gate is not None else 0.0,
+        float(slope_gate[1]) if slope_gate is not None else 0.0,
+        float(theta_min), float(thin_slope),
     )
     if eta_c is not eta:
         eta[...] = eta_c
