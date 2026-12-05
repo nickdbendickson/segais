@@ -57,7 +57,8 @@ def add_source_volume(eta, tables, sources, t, dt):
 FRICTIONS = ("compound", "mean")
 
 
-def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude_max=0.0):
+def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude_max=0.0,
+                   adv=0.0):
     """New unit discharge across one face from its sub-edge depths `d` (m).
 
     h = A / dx is the face's mean depth (wet area over the coarse width). The friction is
@@ -82,17 +83,21 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude
     sum_d53 = float(np.sum(d ** (5.0 / 3.0)))
     nwet = int(np.count_nonzero(d > 0.0))
     return _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
-                             friction, froude_max)
+                             friction, froude_max, adv)
 
 
 def _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
-                      friction="compound", froude_max=0.0):
+                      friction="compound", froude_max=0.0, adv=0.0):
     """Face discharge from the pre-reduced sub-edge sums.
 
     sum_d   = sum of sub-edge depths, sum_d53 = sum of depth^(5/3), nwet = wet sub-edges.
     This is the core shared by the direct path (``face_discharge``, which reduces the
     depths itself) and the conveyance-table path (``nit_step(conv=...)``, which reads the
     sums from a per-face depth table). Identical arithmetic either way.
+
+    adv : convective acceleration d(qu)/dx at the face (0 for the plain local-inertial
+    scheme). Added explicitly to the momentum balance like the gravity term; friction
+    stays implicit. See ``_adv_term`` and ``nit_step(advection=...)``.
     """
     a = sum_d * dx_fine
     if a <= 1e-9:
@@ -105,12 +110,31 @@ def _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
         fric = G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
     else:
         raise ValueError(f"friction must be one of {FRICTIONS}, not {friction!r}")
-    qn = (q - dt * G * h * slope) / (1.0 + fric)
+    qn = (q - dt * G * h * slope - dt * adv) / (1.0 + fric)
     if froude_max > 0.0 and nwet > 0:
         qcap = froude_max * h * np.sqrt(G * a / (nwet * dx_fine))
         if abs(qn) > qcap:
             qn = qcap if qn > 0.0 else -qcap
     return qn
+
+
+# Minimum face depth (m) below which the convective term is switched off, so u = q/h
+# cannot blow up on a near-dry face (standard practice for local-inertial + advection).
+ADV_HMIN = 0.05
+
+
+def _adv_term(q, q_up, q_dn, h, dx):
+    """First-order upwind convective acceleration d(qu)/dx at a face, u = q/h.
+
+    Non-conservative upwind on the staggered grid: the upstream neighbour face is chosen
+    by the sign of q (flow direction). q_up is the face one step upstream in -x/-y, q_dn
+    one step downstream. Vanishes at rest (q = 0) and is disabled on near-dry faces.
+    """
+    if h <= ADV_HMIN:
+        return 0.0
+    u = q / h
+    q_nb = q_up if q >= 0.0 else q_dn
+    return u * (q - q_nb) / dx
 
 
 def build_conv_tables(tables, n_levels=32, depth_pad=10.0, power=1.5):
@@ -152,7 +176,7 @@ def _interp_face(levels, S_h, S_h53, N_wet, z):
 
 
 def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
-             friction="compound", froude_max=0.0, conv=None):
+             friction="compound", froude_max=0.0, conv=None, advection=False):
     """One local-inertial step.
 
     eta : (ny, nx) free-surface
@@ -166,6 +190,10 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
         with the "subedge" rule, no path), each face's wetted area and conveyance come from
         a table lookup at the face level z = max(eta_L, eta_R) instead of re-summing the
         sub-edge depths. Reproduces the direct "subedge" result to the table's accuracy.
+    advection : if True, add the convective acceleration d(qu)/dx to the face momentum
+        balance (first-order upwind, ``_adv_term``), turning the plain local-inertial step
+        into the full inertial step. Off by default (then the step is bit-identical to the
+        local-inertial scheme). The term vanishes at rest and on near-dry faces.
     """
     if conv is not None and (path or face_rule != "subedge"):
         raise ValueError("conv tables apply only to the 'subedge' rule with path=False")
@@ -194,8 +222,10 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                 z = eta[j, i] if eta[j, i] > eta[j, i + 1] else eta[j, i + 1]
                 sd, s53, nw = _interp_face(cx["levels"][j, i + 1], cx["S_h"][j, i + 1],
                                            cx["S_h53"][j, i + 1], cx["N_wet"][j, i + 1], z)
+                adv = (_adv_term(qx[j, i + 1], qx[j, i], qx[j, i + 2], sd * dx_fine / dx, dx)
+                       if advection else 0.0)
                 qx_new[j, i + 1] = _face_q_from_sums(sd, s53, nw, qx[j, i + 1], slope, nf,
-                                                     dt, dx, dx_fine, friction, froude_max)
+                                                     dt, dx, dx_fine, friction, froude_max, adv)
                 continue
             if path and dem_blocks is not None:
                 d = face_depths_traced(
@@ -204,8 +234,10 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
             else:
                 d = face_depths(eta[j, i], eta[j, i + 1], faces_x[j, i + 1], face_rule,
                                 zm[j, i], zm[j, i + 1])
+            adv = (_adv_term(qx[j, i + 1], qx[j, i], qx[j, i + 2],
+                             float(np.sum(d)) * dx_fine / dx, dx) if advection else 0.0)
             qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, nf,
-                                              dt, dx, dx_fine, friction, froude_max)
+                                              dt, dx, dx_fine, friction, froude_max, adv)
 
     # y-momentum
     for j in range(ny - 1):
@@ -216,8 +248,10 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                 z = eta[j, i] if eta[j, i] > eta[j + 1, i] else eta[j + 1, i]
                 sd, s53, nw = _interp_face(cy["levels"][j + 1, i], cy["S_h"][j + 1, i],
                                            cy["S_h53"][j + 1, i], cy["N_wet"][j + 1, i], z)
+                adv = (_adv_term(qy[j + 1, i], qy[j, i], qy[j + 2, i], sd * dx_fine / dx, dx)
+                       if advection else 0.0)
                 qy_new[j + 1, i] = _face_q_from_sums(sd, s53, nw, qy[j + 1, i], slope, nf,
-                                                     dt, dx, dx_fine, friction, froude_max)
+                                                     dt, dx, dx_fine, friction, froude_max, adv)
                 continue
             if path and dem_blocks is not None:
                 d = face_depths_traced(
@@ -226,8 +260,10 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
             else:
                 d = face_depths(eta[j, i], eta[j + 1, i], faces_y[j + 1, i], face_rule,
                                 zm[j, i], zm[j + 1, i])
+            adv = (_adv_term(qy[j + 1, i], qy[j, i], qy[j + 2, i],
+                             float(np.sum(d)) * dx_fine / dx, dx) if advection else 0.0)
             qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, nf,
-                                              dt, dx, dx_fine, friction, froude_max)
+                                              dt, dx, dx_fine, friction, froude_max, adv)
 
     limit_outflow(eta, qx_new, qy_new, tables, dt)
 
