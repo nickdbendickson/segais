@@ -212,12 +212,11 @@ static inline double gate_weight(double s0, double lo, double hi) {
 
 // engine_nit_ref.thin_cap_depths: the cap for one face, or -1 (off).
 static inline double thin_cap_for(double eta_l, double eta_r, double zm_l, double zm_r,
-                                  double hw_l, double hw_r, double thin_cap) {
-    double hw;
-    bool falls;
-    if (eta_l >= eta_r) { hw = hw_l; falls = zm_l > zm_r; }
-    else { hw = hw_r; falls = zm_r > zm_l; }
-    return (falls && hw < thin_cap) ? hw : -1.0;
+                                  double hw_l, double hw_r, double thin_cap, double min_fall) {
+    double hw, fall;
+    if (eta_l >= eta_r) { hw = hw_l; fall = zm_l - zm_r; }
+    else { hw = hw_r; fall = zm_r - zm_l; }
+    return (fall > 0.0 && fall >= min_fall && hw < thin_cap) ? hw : -1.0;
 }
 
 extern "C" {
@@ -233,7 +232,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                  double froude_max, int advection,
                  const double* blocks, int r,
                  double thin_cap, int fric_seed, int gate_on, double gate_lo,
-                 double gate_hi, double theta_min) {
+                 double gate_hi, double theta_min, double thin_slope) {
     // Dry skips, all exact (the full computation gives the same bits):
     //  - a face whose higher surface is at or below its lowest sub-edge has no wet
     //    sub-edge, so face_q returns 0 under either face rule;
@@ -287,7 +286,8 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 if (w != 1.0) drop = w * drop;
             }
             double cap = (thin_cap > 0.0 && face_rule < 3)
-                ? thin_cap_for(eta[cl], eta[cr], zmean[cl], zmean[cr], hw[cl], hw[cr], thin_cap)
+                ? thin_cap_for(eta[cl], eta[cr], zmean[cl], zmean[cr], hw[cl], hw[cr], thin_cap,
+                               thin_slope * dx)
                 : -1.0;
             double q_up = need_old ? qx_old[j * (nx + 1) + i] : 0.0;
             double q_dn = need_old ? qx_old[j * (nx + 1) + i + 2] : 0.0;
@@ -317,7 +317,8 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 if (w != 1.0) drop = w * drop;
             }
             double cap = (thin_cap > 0.0 && face_rule < 3)
-                ? thin_cap_for(eta[cl], eta[cr], zmean[cl], zmean[cr], hw[cl], hw[cr], thin_cap)
+                ? thin_cap_for(eta[cl], eta[cr], zmean[cl], zmean[cr], hw[cl], hw[cr], thin_cap,
+                               thin_slope * dx)
                 : -1.0;
             double q_up = need_old ? qy_old[j * nx + i] : 0.0;
             double q_dn = need_old ? qy_old[(j + 2) * nx + i] : 0.0;

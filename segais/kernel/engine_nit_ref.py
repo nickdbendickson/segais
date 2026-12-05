@@ -220,7 +220,7 @@ def gate_weight(s0, lo, hi):
     return 0.0 if w < 0.0 else (1.0 if w > 1.0 else w)
 
 
-def thin_cap_depths(d, eta_l, eta_r, zm_l, zm_r, hw_l, hw_r, thin_cap):
+def thin_cap_depths(d, eta_l, eta_r, zm_l, zm_r, hw_l, hw_r, thin_cap, min_fall=0.0):
     """The thin-layer cap on a downhill face (nit_step(thin_cap=...)).
 
     The upstream cell is the one with the higher surface (left on a tie, as face_drop).
@@ -229,19 +229,22 @@ def thin_cap_depths(d, eta_l, eta_r, zm_l, zm_r, hw_l, hw_r, thin_cap):
     mean wet depth. One level over a steep cell pools at the downhill end, so the
     downhill face otherwise sees about twice the real local depth (3Di documents the
     same over-estimate of the wet section on slopes and caps it below a thin-layer depth).
+    min_fall (m) > 0 limits the cap to faces whose mean bed falls by at least that much
+    (nit_step passes thin_slope * dx), so gentle valley faces are left alone.
     """
     if eta_l >= eta_r:
-        hw, falls = hw_l, zm_l > zm_r
+        hw, fall = hw_l, zm_l - zm_r
     else:
-        hw, falls = hw_r, zm_r > zm_l
-    if falls and hw < thin_cap:
+        hw, fall = hw_r, zm_r - zm_l
+    if fall > 0.0 and fall >= min_fall and hw < thin_cap:
         return np.minimum(d, hw)
     return d
 
 
 def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
              friction="compound", froude_max=0.0, conv=None, advection=False,
-             thin_cap=0.0, fric_seed=False, slope_gate=None, theta_min=0.0):
+             thin_cap=0.0, fric_seed=False, slope_gate=None, theta_min=0.0,
+             thin_slope=0.0):
     """One local-inertial step.
 
     eta : (ny, nx) free-surface
@@ -264,6 +267,8 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
     thin_cap : > 0 caps every sub-edge depth on a downhill face at the upstream cell's
         mean wet depth while that depth is below thin_cap (m) (``thin_cap_depths``).
         Direct face path only (not conv tables, strip or path).
+    thin_slope : with thin_cap, cap only faces whose mean-bed slope (fall / dx) is at
+        least thin_slope; 0 = every downhill face.
     fric_seed : start a newly wet face's friction from the steady Manning flux
         (``_face_q_from_sums``).
     slope_gate : (S_lo, S_hi) scales the "slope" rule's drop by the bed-slope gate
@@ -343,7 +348,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                                 zm[j, i], zm[j, i + 1], drop_scale=ds)
                 if hw is not None:
                     d = thin_cap_depths(d, eta[j, i], eta[j, i + 1], zm[j, i], zm[j, i + 1],
-                                        hw[j, i], hw[j, i + 1], thin_cap)
+                                        hw[j, i], hw[j, i + 1], thin_cap, thin_slope * dx)
             adv = (_adv_term(qx[j, i + 1], qx[j, i], qx[j, i + 2],
                              float(np.sum(d)) * dx_fine / dx, dx) if advection else 0.0)
             qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, nf,
@@ -387,7 +392,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                                 zm[j, i], zm[j + 1, i], drop_scale=ds)
                 if hw is not None:
                     d = thin_cap_depths(d, eta[j, i], eta[j + 1, i], zm[j, i], zm[j + 1, i],
-                                        hw[j, i], hw[j + 1, i], thin_cap)
+                                        hw[j, i], hw[j + 1, i], thin_cap, thin_slope * dx)
             adv = (_adv_term(qy[j + 1, i], qy[j, i], qy[j + 2, i],
                              float(np.sum(d)) * dx_fine / dx, dx) if advection else 0.0)
             qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, nf,

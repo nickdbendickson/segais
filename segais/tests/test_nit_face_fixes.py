@@ -26,6 +26,7 @@ FIXES = [
     {"slope_gate": (0.005, 0.02)},
     {"slope_gate": (0.01, 0.01)},
     {"theta_min": 0.7},
+    {"thin_cap": 100.0, "thin_slope": 0.02},
     {"thin_cap": 0.3, "fric_seed": True, "slope_gate": (0.005, 0.02), "theta_min": 0.7},
 ]
 
@@ -83,7 +84,8 @@ def test_fix_changes_result(kw):
 def test_off_is_bit_identical():
     """Explicit off values give the same bits as the defaults, on both paths."""
     tables, eta0 = _deck(seed=6)
-    off = {"thin_cap": 0.0, "fric_seed": False, "slope_gate": None, "theta_min": 0.0}
+    off = {"thin_cap": 0.0, "fric_seed": False, "slope_gate": None, "theta_min": 0.0,
+           "thin_slope": 0.0}
     a, b = _state(eta0), _state(eta0)
     c, d = _state(eta0), _state(eta0)
     for _ in range(10):
@@ -132,6 +134,10 @@ def test_thin_cap_depths():
     assert thin_cap_depths(d, 2.0, 1.0, 5.0, 4.0, 0.6, 9.0, 0.5) is d
     # right upstream: uses the right cell's wet depth
     assert np.allclose(thin_cap_depths(d, 1.0, 2.0, 4.0, 5.0, 9.0, 0.2, 0.5), [0.1, 0.2, 0.2])
+    # min_fall: a 1 m bed fall is capped at min_fall 1.0, left alone at 1.5
+    assert np.allclose(thin_cap_depths(d, 2.0, 1.0, 5.0, 4.0, 0.3, 9.0, 0.5, 1.0),
+                       [0.1, 0.3, 0.3])
+    assert thin_cap_depths(d, 2.0, 1.0, 5.0, 4.0, 0.3, 9.0, 0.5, 1.5) is d
 
 
 def test_wet_depth():

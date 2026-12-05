@@ -75,6 +75,7 @@ class Deck:
     # "slope" drop by bed slope (0 below S_lo, 1 above S_hi). theta_min: adaptive upwind
     # theta blend (Sridharan 2020), theta clipped to [theta_min, 1].
     thin_cap: float = 0.0
+    thin_slope: float = 0.0                # thin_cap only on faces this steep (fall / dx)
     fric_seed: bool = False
     slope_gate: Any = None                 # None or (S_lo, S_hi)
     theta_min: float = 0.0

@@ -204,7 +204,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
                       thin_cap=float(getattr(deck, "thin_cap", 0.0) or 0.0),
                       fric_seed=bool(getattr(deck, "fric_seed", False)),
                       slope_gate=None if gate is None else (float(gate[0]), float(gate[1])),
-                      theta_min=float(getattr(deck, "theta_min", 0.0) or 0.0))
+                      theta_min=float(getattr(deck, "theta_min", 0.0) or 0.0),
+                      thin_slope=float(getattr(deck, "thin_slope", 0.0) or 0.0))
     while t < deck.sim_time - 1e-12:
         step = suggest_dt(eta, qx, qy, tables, cfl, dt_max, t, deck.sources, face_rule,
                           signals=(vbig, rate, hbig))
@@ -354,6 +355,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--thin-cap", type=float,
                      help="NIT (experimental): cap sub-edge depths on downhill faces at the "
                           "upstream cell's mean wet depth while it is below this (m); 0 = off")
+    run.add_argument("--thin-slope", type=float,
+                     help="NIT (experimental): with --thin-cap, cap only faces whose mean-bed "
+                          "slope is at least this (0 = every downhill face)")
     run.add_argument("--fric-seed", action="store_true",
                      help="NIT (experimental): start a newly wet face's friction from the "
                           "steady Manning flux")
@@ -417,6 +421,8 @@ def main(argv: list[str] | None = None) -> int:
             deck.froude_max = float(args.froude_max)
         if args.thin_cap is not None:
             deck.thin_cap = float(args.thin_cap)
+        if args.thin_slope is not None:
+            deck.thin_slope = float(args.thin_slope)
         if args.fric_seed:
             deck.fric_seed = True
         if args.slope_gate is not None:
