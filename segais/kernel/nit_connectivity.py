@@ -45,6 +45,54 @@ def face_drop(eta_left, eta_right, zmean_left, zmean_right):
     return np.where(d > 0.0, d, 0.0)
 
 
+def strip_hk(faces, blk_l, blk_r, r, axis, eta_left, eta_right, lin):
+    """Bottleneck (mean depth, mean depth^(5/3)) for the "strip" face rules, or None if dry.
+
+    Reference for cpu_kernels_nit.strip_hk (van Ormondt et al. 2025): the conveyance of the
+    box between the two cell centres, taken as the smallest-k of three pieces — the face line
+    and the two half-boxes (upstream and downstream of the face). "strip" (lin=False) holds
+    the higher surface over the box; "strip_lin" (lin=True) lets it fall linearly between the
+    cell centres. blk_l, blk_r are the (r, r) fine beds of the two cells ([row][col]); axis 0
+    is an x-face (flow along columns), axis 1 a y-face (flow along rows).
+    """
+    faces = np.asarray(faces, float)
+    nedge = faces.shape[0]
+    eta_u = max(float(eta_left), float(eta_right))
+    d = np.maximum(eta_u - faces, 0.0)
+    h = float(d.sum()) / nedge
+    k = float((d ** (5.0 / 3.0)).sum()) / nedge
+    if not (k > 0.0):
+        return None
+    half = 0.5 * r
+    for side in (0, 1):
+        blk = blk_l if side == 0 else blk_r
+        sa = 0.0
+        sb = 0.0
+        cnt = 0
+        for c in range(r):
+            p = c + 0.5                                  # pixel centre along the flow
+            if (p < half) if side == 0 else (p > half):
+                continue
+            tpos = (p - half) / r if side == 0 else (half + p) / r
+            lev = (eta_left + (eta_right - eta_left) * tpos) if lin else eta_u
+            for l in range(r):
+                z = blk[l, c] if axis == 0 else blk[c, l]
+                dd = lev - z
+                if dd > 0.0:
+                    sa += dd
+                    sb += dd ** (5.0 / 3.0)
+                cnt += 1
+        if cnt == 0:
+            continue
+        kk = sb / cnt
+        if kk < k:
+            k = kk
+            h = sa / cnt
+    if not (k > 0.0) or not (h > 0.0):
+        return None
+    return h, k
+
+
 def face_depths(eta_left, eta_right, faces, rule="subedge", zmean_left=None, zmean_right=None):
     """Depth of water over each sub-edge of a face, (r,), under `rule` (see the module notes).
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from .nit_tables import cell_volume, cell_volume_ij, invert_eta_ij, zmean
-from .nit_connectivity import face_depths, face_depths_traced, face_drop
+from .nit_connectivity import face_depths, face_depths_traced, face_drop, strip_hk
 
 G = 9.81
 
@@ -197,6 +197,9 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
     """
     if conv is not None and (path or face_rule != "subedge"):
         raise ValueError("conv tables apply only to the 'subedge' rule with path=False")
+    strip = face_rule.startswith("strip")
+    if strip and conv is not None:
+        raise ValueError("conv tables apply only to the 'subedge' rule")
     ny, nx = eta.shape
     zm = zmean(tables)
     dx = tables["dx"]
@@ -206,6 +209,13 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
     dem_blocks = tables.get("dem_blocks")
     crest_x = tables.get("crest_x")
     crest_y = tables.get("crest_y")
+    if strip:
+        if dem_blocks is None:
+            raise ValueError("the 'strip' face rules need the fine DEM blocks "
+                             "(build_tables with the fine DEM)")
+        r = int(tables["r"])
+        nedge = faces_x.shape[-1]
+        lin = face_rule == "strip_lin"
 
     qx_new = np.zeros_like(qx)
     qy_new = np.zeros_like(qy)
@@ -218,6 +228,17 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
         for i in range(nx - 1):
             slope = (eta[j, i + 1] - eta[j, i]) / dx
             nf = _face_n(n, j, i, j, i + 1)
+            if strip:
+                hk = strip_hk(faces_x[j, i + 1], dem_blocks[j, i], dem_blocks[j, i + 1],
+                              r, 0, eta[j, i], eta[j, i + 1], lin)
+                if hk is not None:
+                    h_s, k_s = hk
+                    adv = (_adv_term(qx[j, i + 1], qx[j, i], qx[j, i + 2], h_s, dx)
+                           if advection else 0.0)
+                    qx_new[j, i + 1] = _face_q_from_sums(
+                        h_s * nedge, k_s * nedge, nedge, qx[j, i + 1], slope, nf,
+                        dt, dx, dx_fine, friction, froude_max, adv)
+                continue
             if cx is not None:
                 z = eta[j, i] if eta[j, i] > eta[j, i + 1] else eta[j, i + 1]
                 sd, s53, nw = _interp_face(cx["levels"][j, i + 1], cx["S_h"][j, i + 1],
@@ -244,6 +265,17 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
         for i in range(nx):
             slope = (eta[j + 1, i] - eta[j, i]) / dx
             nf = _face_n(n, j, i, j + 1, i)
+            if strip:
+                hk = strip_hk(faces_y[j + 1, i], dem_blocks[j, i], dem_blocks[j + 1, i],
+                              r, 1, eta[j, i], eta[j + 1, i], lin)
+                if hk is not None:
+                    h_s, k_s = hk
+                    adv = (_adv_term(qy[j + 1, i], qy[j, i], qy[j + 2, i], h_s, dx)
+                           if advection else 0.0)
+                    qy_new[j + 1, i] = _face_q_from_sums(
+                        h_s * nedge, k_s * nedge, nedge, qy[j + 1, i], slope, nf,
+                        dt, dx, dx_fine, friction, froude_max, adv)
+                continue
             if cy is not None:
                 z = eta[j, i] if eta[j, i] > eta[j + 1, i] else eta[j + 1, i]
                 sd, s53, nw = _interp_face(cy["levels"][j + 1, i], cy["S_h"][j + 1, i],
@@ -329,6 +361,11 @@ def cell_speed(eta, qx, qy, tables, face_rule="slope"):
     Same publication rule as the core maxVc: a thin face cannot publish a large
     velocity, and a cell takes the faster of its two faces on each axis.
     """
+    # the strip rules affect only the face momentum; the dt/speed estimate uses the
+    # face-line sub-edge depths (subedge), as the compiled kernel's face_h does for its
+    # non-strip part — a slightly conservative dt, never used for the published result
+    if face_rule.startswith("strip"):
+        face_rule = "subedge"
     eta = np.asarray(eta, float)
     dx = float(tables["dx"])
     dx_fine = float(tables["dx_fine"])
@@ -376,6 +413,8 @@ def storage_rate(eta, tables, face_rule="slope"):
     dry cell being filled from a deep neighbour is judged by the area it is about to fill,
     not by its few wet pixels.
     """
+    if face_rule.startswith("strip"):
+        face_rule = "subedge"   # dt estimate only (see cell_speed)
     eta = np.asarray(eta, float)
     s = tables["s"]
     asub = float(tables["asub"])
@@ -532,7 +571,10 @@ def free_edge_outflow(eta, qfree, tables, free, n, dt, face_rule="slope",
             if not V > 0.0:
                 continue
             e_c = float(eta[j, i])
-            d = face_depths(e_c, e_c, faces, face_rule)
+            # the strip rules need a neighbour box between cell centres; an outer (free)
+            # face has none, so it falls back to the sub-edge depths on the face line
+            edge_rule = "subedge" if face_rule.startswith("strip") else face_rule
+            d = face_depths(e_c, e_c, faces, edge_rule)
             e_in = float(eta[nb]) if nb is not None else float(zbed[j, i])
             q0 = abs(float(q_prev[k]))
             q = face_discharge(d, q0, -abs(e_c - e_in) / dx, float(n_field[j, i]), dt, dx,
