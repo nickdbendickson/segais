@@ -328,7 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--path", action="store_true",
                      help="NIT only: 4-connected flood-fill face depths on NumPy (a slow "
                           "cross-check; same result as the default face rule)")
-    run.add_argument("--face-rule", default="slope", choices=["slope", "subedge", "sill"],
+    run.add_argument("--face-rule", default="slope",
+                     choices=["slope", "subedge", "sill", "strip", "strip_lin"],
                      help="NIT only: slope (default: subedge with the face level lowered by half "
                           "the fall between the two cells), subedge (each sub-edge wets on its own "
                           "at the higher surface; the rule before 2026-12-04) or sill (face shut "

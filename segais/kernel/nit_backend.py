@@ -40,6 +40,7 @@ def _build():
         + [ctypes.c_int] * 2
         + [ctypes.c_double]          # froude_max
         + [ctypes.c_int]             # advection
+        + [ctypes.POINTER(ctypes.c_double), ctypes.c_int]   # strip: fine blocks, r
     )
     lib.nit_step_cpu.restype = ctypes.c_int
     lib.nit_speed_cpu.argtypes = (
@@ -49,6 +50,7 @@ def _build():
         + [ctypes.c_int]
         + [ctypes.c_double] * 3
         + [ctypes.POINTER(ctypes.c_double)]
+        + [ctypes.POINTER(ctypes.c_double), ctypes.c_int]   # strip: fine blocks, r
     )
     lib.nit_speed_cpu.restype = ctypes.c_double
     P = ctypes.POINTER(ctypes.c_double)
@@ -77,11 +79,18 @@ def _arrays(tables):
         "fxmin": np.ascontiguousarray(fx.min(axis=-1), dtype=np.float64),
         "fymin": np.ascontiguousarray(fy.min(axis=-1), dtype=np.float64),
     }
+    db = tables.get("dem_blocks")
+    if db is not None:
+        c["blocks"] = np.ascontiguousarray(db, dtype=np.float64)
+        c["r"] = int(tables.get("r", db.shape[-1]))
+    else:
+        c["blocks"] = np.zeros(1, dtype=np.float64)   # dummy; the strip rules need dem_blocks
+        c["r"] = int(tables.get("r", 1))
     tables["_cpu"] = c
     return c
 
 
-FACE_RULE_CODE = {"subedge": 0, "sill": 1, "slope": 2}
+FACE_RULE_CODE = {"subedge": 0, "sill": 1, "slope": 2, "strip": 3, "strip_lin": 4}
 FRICTION_CODE = {"compound": 0, "mean": 1}
 
 
@@ -98,6 +107,8 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="c
         raise ValueError(f"face rule must be one of {tuple(FACE_RULE_CODE)}, not {face_rule!r}")
     if friction not in FRICTION_CODE:
         raise ValueError(f"friction must be one of {tuple(FRICTION_CODE)}, not {friction!r}")
+    if face_rule in ("strip", "strip_lin") and tables.get("dem_blocks") is None:
+        raise ValueError("the 'strip' face rules need the fine DEM blocks (build_tables with z_fine)")
     lib = _build()
     ny, nx = eta.shape
     c = _arrays(tables)
@@ -122,6 +133,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="c
         float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
         float(dt), FACE_RULE_CODE[face_rule], FRICTION_CODE[friction],
         float(froude_max), int(bool(advection)),
+        c["blocks"].ctypes.data_as(ctypes.POINTER(ctypes.c_double)), c["r"],
     )
     if eta_c is not eta:
         eta[...] = eta_c
@@ -152,7 +164,8 @@ def nit_speed_cpu(eta, qx, qy, tables, face_rule="slope"):
         fx.ctypes.data_as(P), fy.ctypes.data_as(P), c["fxmin"].ctypes.data_as(P),
         c["fymin"].ctypes.data_as(P), c["zmean"].ctypes.data_as(P), ny, nx, s.shape[1],
         fx.shape[-1], float(tables["dx"]), float(tables["dx_fine"]), float(tables["asub"]),
-        FACE_RULE_CODE[face_rule], H_VEL, H_CAP, H_DRY, v.ctypes.data_as(P))
+        FACE_RULE_CODE[face_rule], H_VEL, H_CAP, H_DRY, v.ctypes.data_as(P),
+        c["blocks"].ctypes.data_as(P), c["r"])
     return v, float(rate)
 
 
