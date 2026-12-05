@@ -58,7 +58,7 @@ FRICTIONS = ("compound", "mean")
 
 
 def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude_max=0.0,
-                   adv=0.0):
+                   adv=0.0, fric_seed=False, theta_min=0.0, q_nb=0.0):
     """New unit discharge across one face from its sub-edge depths `d` (m).
 
     h = A / dx is the face's mean depth (wet area over the coarse width). The friction is
@@ -77,17 +77,21 @@ def face_discharge(d, q, slope, nf, dt, dx, dx_fine, friction="compound", froude
     Experimental, off by default (2026-12-04):
     - froude_max > 0: |q| <= froude_max * h * sqrt(g * h_w), h_w = wet area / wet width
       (the hydraulic depth of the wet part of the face).
+
+    Experimental, off by default (2026-12-05): fric_seed, theta_min / q_nb, see
+    ``_face_q_from_sums``.
     """
     d = np.asarray(d, float)
     sum_d = float(np.sum(d))
     sum_d53 = float(np.sum(d ** (5.0 / 3.0)))
     nwet = int(np.count_nonzero(d > 0.0))
     return _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
-                             friction, froude_max, adv)
+                             friction, froude_max, adv, fric_seed, theta_min, q_nb)
 
 
 def _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
-                      friction="compound", froude_max=0.0, adv=0.0):
+                      friction="compound", froude_max=0.0, adv=0.0, fric_seed=False,
+                      theta_min=0.0, q_nb=0.0):
     """Face discharge from the pre-reduced sub-edge sums.
 
     sum_d   = sum of sub-edge depths, sum_d53 = sum of depth^(5/3), nwet = wet sub-edges.
@@ -98,19 +102,42 @@ def _face_q_from_sums(sum_d, sum_d53, nwet, q, slope, nf, dt, dx, dx_fine,
     adv : convective acceleration d(qu)/dx at the face (0 for the plain local-inertial
     scheme). Added explicitly to the momentum balance like the gravity term; friction
     stays implicit. See ``_adv_term`` and ``nit_step(advection=...)``.
+
+    Experimental, off by default (2026-12-05):
+    - fric_seed: on a face whose old discharge is exactly 0 (dry last step, so newly wet),
+      the |q| in the implicit friction term is the steady Manning flux for the current
+      slope, K sqrt|S| / n, instead of 0. Without it a new front face takes one step with
+      no friction at all. After SFINCS (van Ormondt et al. 2025), which starts a newly wet
+      face from the equilibrium flux.
+    - theta_min > 0: adaptive upwind blend of the old discharge (de Almeida et al. 2012
+      weighting; theta from Sridharan et al. 2020 as used by Nithila Devi & Kuiry 2024,
+      Eq. 7-8): q -> theta q + (1 - theta) q_nb in the numerator, theta = 1 -
+      (dt/dx) min(|q|/h, sqrt(g h)), clipped to [theta_min, 1]. q_nb is the old discharge
+      at the parallel face one cell upstream (by the sign of q). The friction keeps |q|.
     """
     a = sum_d * dx_fine
     if a <= 1e-9:
         return 0.0
     h = a / dx
+    qf = abs(q)
     if friction == "compound":
         k = max(sum_d53 * dx_fine / dx, 1e-10)
-        fric = G * dt * nf * nf * abs(q) * h / (k * k)
+        if fric_seed and q == 0.0 and nf > 0.0:
+            qf = k * np.sqrt(abs(slope)) / nf
+        fric = G * dt * nf * nf * qf * h / (k * k)
     elif friction == "mean":
-        fric = G * dt * nf * nf * abs(q) / max(h, 1e-6) ** (7.0 / 3.0)
+        if fric_seed and q == 0.0 and nf > 0.0:
+            qf = max(h, 1e-6) ** (5.0 / 3.0) * np.sqrt(abs(slope)) / nf
+        fric = G * dt * nf * nf * qf / max(h, 1e-6) ** (7.0 / 3.0)
     else:
         raise ValueError(f"friction must be one of {FRICTIONS}, not {friction!r}")
-    qn = (q - dt * G * h * slope - dt * adv) / (1.0 + fric)
+    qb = q
+    if theta_min > 0.0:
+        th = 1.0 - dt / dx * min(abs(q) / h, np.sqrt(G * h))
+        if th < theta_min:
+            th = theta_min
+        qb = th * q + (1.0 - th) * q_nb
+    qn = (qb - dt * G * h * slope - dt * adv) / (1.0 + fric)
     if froude_max > 0.0 and nwet > 0:
         qcap = froude_max * h * np.sqrt(G * a / (nwet * dx_fine))
         if abs(qn) > qcap:
@@ -175,8 +202,46 @@ def _interp_face(levels, S_h, S_h53, N_wet, z):
     return sd, s53, nw
 
 
+def wet_depth(eta, tables):
+    """Mean depth over the wet part of each cell, V / A_wet (m); 0 in a dry cell."""
+    d = np.asarray(eta, float)[..., None] - tables["s"]
+    pos = d > 0.0
+    nw = pos.sum(axis=-1)
+    sd = np.where(pos, d, 0.0).sum(axis=-1)
+    return np.where(nw > 0, sd / np.maximum(nw, 1), 0.0)
+
+
+def gate_weight(s0, lo, hi):
+    """Bed-slope gate on the "slope" drop: 0 below bed slope lo, 1 above hi, linear
+    between (a step at lo when hi <= lo)."""
+    if hi <= lo:
+        return 1.0 if s0 >= lo else 0.0
+    w = (s0 - lo) / (hi - lo)
+    return 0.0 if w < 0.0 else (1.0 if w > 1.0 else w)
+
+
+def thin_cap_depths(d, eta_l, eta_r, zm_l, zm_r, hw_l, hw_r, thin_cap):
+    """The thin-layer cap on a downhill face (nit_step(thin_cap=...)).
+
+    The upstream cell is the one with the higher surface (left on a tie, as face_drop).
+    When its mean bed is above the downstream cell's (the bed falls across the face) and
+    its mean wet depth V / A_wet is below thin_cap, no sub-edge may be deeper than that
+    mean wet depth. One level over a steep cell pools at the downhill end, so the
+    downhill face otherwise sees about twice the real local depth (3Di documents the
+    same over-estimate of the wet section on slopes and caps it below a thin-layer depth).
+    """
+    if eta_l >= eta_r:
+        hw, falls = hw_l, zm_l > zm_r
+    else:
+        hw, falls = hw_r, zm_r > zm_l
+    if falls and hw < thin_cap:
+        return np.minimum(d, hw)
+    return d
+
+
 def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
-             friction="compound", froude_max=0.0, conv=None, advection=False):
+             friction="compound", froude_max=0.0, conv=None, advection=False,
+             thin_cap=0.0, fric_seed=False, slope_gate=None, theta_min=0.0):
     """One local-inertial step.
 
     eta : (ny, nx) free-surface
@@ -194,6 +259,17 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
         balance (first-order upwind, ``_adv_term``), turning the plain local-inertial step
         into the full inertial step. Off by default (then the step is bit-identical to the
         local-inertial scheme). The term vanishes at rest and on near-dry faces.
+
+    Experimental face fixes, all off by default (2026-12-05; bit-identical when off):
+    thin_cap : > 0 caps every sub-edge depth on a downhill face at the upstream cell's
+        mean wet depth while that depth is below thin_cap (m) (``thin_cap_depths``).
+        Direct face path only (not conv tables, strip or path).
+    fric_seed : start a newly wet face's friction from the steady Manning flux
+        (``_face_q_from_sums``).
+    slope_gate : (S_lo, S_hi) scales the "slope" rule's drop by the bed-slope gate
+        ``gate_weight(|zmean_L - zmean_R| / dx, S_lo, S_hi)``, so gentle faces fall
+        back to "subedge" and steep faces keep the full drop. None = plain "slope".
+    theta_min : > 0 turns on the adaptive upwind theta blend (``_face_q_from_sums``).
     """
     if conv is not None and (path or face_rule != "subedge"):
         raise ValueError("conv tables apply only to the 'subedge' rule with path=False")
@@ -222,12 +298,20 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
 
     cx = conv["x"] if conv is not None else None
     cy = conv["y"] if conv is not None else None
+    hw = wet_depth(eta, tables) if thin_cap > 0.0 else None
+    gate = slope_gate is not None and face_rule == "slope" and not path
+    g_lo = g_hi = 0.0
+    if gate:
+        g_lo, g_hi = float(slope_gate[0]), float(slope_gate[1])
+    fx = {"fric_seed": fric_seed, "theta_min": theta_min}
 
     # x-momentum
     for j in range(ny):
         for i in range(nx - 1):
             slope = (eta[j, i + 1] - eta[j, i]) / dx
             nf = _face_n(n, j, i, j, i + 1)
+            qo = qx[j, i + 1]
+            fx["q_nb"] = (qx[j, i] if qo >= 0.0 else qx[j, i + 2]) if theta_min > 0.0 else 0.0
             if strip:
                 hk = strip_hk(faces_x[j, i + 1], dem_blocks[j, i], dem_blocks[j, i + 1],
                               r, 0, eta[j, i], eta[j, i + 1], lin)
@@ -237,7 +321,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                            if advection else 0.0)
                     qx_new[j, i + 1] = _face_q_from_sums(
                         h_s * nedge, k_s * nedge, nedge, qx[j, i + 1], slope, nf,
-                        dt, dx, dx_fine, friction, froude_max, adv)
+                        dt, dx, dx_fine, friction, froude_max, adv, **fx)
                 continue
             if cx is not None:
                 z = eta[j, i] if eta[j, i] > eta[j, i + 1] else eta[j, i + 1]
@@ -246,25 +330,32 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                 adv = (_adv_term(qx[j, i + 1], qx[j, i], qx[j, i + 2], sd * dx_fine / dx, dx)
                        if advection else 0.0)
                 qx_new[j, i + 1] = _face_q_from_sums(sd, s53, nw, qx[j, i + 1], slope, nf,
-                                                     dt, dx, dx_fine, friction, froude_max, adv)
+                                                     dt, dx, dx_fine, friction, froude_max, adv,
+                                                     **fx)
                 continue
             if path and dem_blocks is not None:
                 d = face_depths_traced(
                     eta[j, i], eta[j, i + 1], dem_blocks[j, i], dem_blocks[j, i + 1],
                     axis="x", crest=None if crest_x is None else crest_x[j, i + 1])
             else:
+                ds = gate_weight(abs(zm[j, i] - zm[j, i + 1]) / dx, g_lo, g_hi) if gate else 1.0
                 d = face_depths(eta[j, i], eta[j, i + 1], faces_x[j, i + 1], face_rule,
-                                zm[j, i], zm[j, i + 1])
+                                zm[j, i], zm[j, i + 1], drop_scale=ds)
+                if hw is not None:
+                    d = thin_cap_depths(d, eta[j, i], eta[j, i + 1], zm[j, i], zm[j, i + 1],
+                                        hw[j, i], hw[j, i + 1], thin_cap)
             adv = (_adv_term(qx[j, i + 1], qx[j, i], qx[j, i + 2],
                              float(np.sum(d)) * dx_fine / dx, dx) if advection else 0.0)
             qx_new[j, i + 1] = face_discharge(d, qx[j, i + 1], slope, nf,
-                                              dt, dx, dx_fine, friction, froude_max, adv)
+                                              dt, dx, dx_fine, friction, froude_max, adv, **fx)
 
     # y-momentum
     for j in range(ny - 1):
         for i in range(nx):
             slope = (eta[j + 1, i] - eta[j, i]) / dx
             nf = _face_n(n, j, i, j + 1, i)
+            qo = qy[j + 1, i]
+            fx["q_nb"] = (qy[j, i] if qo >= 0.0 else qy[j + 2, i]) if theta_min > 0.0 else 0.0
             if strip:
                 hk = strip_hk(faces_y[j + 1, i], dem_blocks[j, i], dem_blocks[j + 1, i],
                               r, 1, eta[j, i], eta[j + 1, i], lin)
@@ -274,7 +365,7 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                            if advection else 0.0)
                     qy_new[j + 1, i] = _face_q_from_sums(
                         h_s * nedge, k_s * nedge, nedge, qy[j + 1, i], slope, nf,
-                        dt, dx, dx_fine, friction, froude_max, adv)
+                        dt, dx, dx_fine, friction, froude_max, adv, **fx)
                 continue
             if cy is not None:
                 z = eta[j, i] if eta[j, i] > eta[j + 1, i] else eta[j + 1, i]
@@ -283,19 +374,24 @@ def nit_step(eta, qx, qy, tables, dt, n=0.05, path=False, face_rule="slope",
                 adv = (_adv_term(qy[j + 1, i], qy[j, i], qy[j + 2, i], sd * dx_fine / dx, dx)
                        if advection else 0.0)
                 qy_new[j + 1, i] = _face_q_from_sums(sd, s53, nw, qy[j + 1, i], slope, nf,
-                                                     dt, dx, dx_fine, friction, froude_max, adv)
+                                                     dt, dx, dx_fine, friction, froude_max, adv,
+                                                     **fx)
                 continue
             if path and dem_blocks is not None:
                 d = face_depths_traced(
                     eta[j, i], eta[j + 1, i], dem_blocks[j, i], dem_blocks[j + 1, i],
                     axis="y", crest=None if crest_y is None else crest_y[j + 1, i])
             else:
+                ds = gate_weight(abs(zm[j, i] - zm[j + 1, i]) / dx, g_lo, g_hi) if gate else 1.0
                 d = face_depths(eta[j, i], eta[j + 1, i], faces_y[j + 1, i], face_rule,
-                                zm[j, i], zm[j + 1, i])
+                                zm[j, i], zm[j + 1, i], drop_scale=ds)
+                if hw is not None:
+                    d = thin_cap_depths(d, eta[j, i], eta[j + 1, i], zm[j, i], zm[j + 1, i],
+                                        hw[j, i], hw[j + 1, i], thin_cap)
             adv = (_adv_term(qy[j + 1, i], qy[j, i], qy[j + 2, i],
                              float(np.sum(d)) * dx_fine / dx, dx) if advection else 0.0)
             qy_new[j + 1, i] = face_discharge(d, qy[j + 1, i], slope, nf,
-                                              dt, dx, dx_fine, friction, froude_max, adv)
+                                              dt, dx, dx_fine, friction, froude_max, adv, **fx)
 
     limit_outflow(eta, qx_new, qy_new, tables, dt)
 
