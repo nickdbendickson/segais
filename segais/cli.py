@@ -362,11 +362,13 @@ def main(argv: list[str] | None = None) -> int:
                      help="NIT (experimental): start a newly wet face's friction from the "
                           "steady Manning flux")
     run.add_argument("--slope-gate", type=float, nargs=2, metavar=("S_LO", "S_HI"),
-                     help="NIT (experimental): scale the slope rule's drop by bed slope, "
-                          "0 below S_LO, 1 above S_HI")
+                     help="NIT: scale the slope rule's drop by bed slope, 0 below S_LO, 1 "
+                          "above S_HI (default 0.002 0.005)")
+    run.add_argument("--no-slope-gate", action="store_true",
+                     help="NIT: plain slope rule, full drop on every face")
     run.add_argument("--theta-min", type=float,
-                     help="NIT (experimental): adaptive upwind theta blend, theta clipped "
-                          "to [theta_min, 1] (0 = off)")
+                     help="NIT: adaptive upwind theta blend, theta clipped to [theta_min, 1] "
+                          "(default 0.7; 0 = off)")
     run.add_argument("--no-sinuosity", action="store_true",
                      help="NIT: do not raise channel roughness by the sinuosity the coarse "
                           "cells cannot draw")
@@ -427,6 +429,8 @@ def main(argv: list[str] | None = None) -> int:
             deck.fric_seed = True
         if args.slope_gate is not None:
             deck.slope_gate = (float(args.slope_gate[0]), float(args.slope_gate[1]))
+        if args.no_slope_gate:
+            deck.slope_gate = None
         if args.theta_min is not None:
             deck.theta_min = float(args.theta_min)
         if args.solver == "nit":

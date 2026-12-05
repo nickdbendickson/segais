@@ -89,6 +89,31 @@ check inside each coarse cell.
   -> -0.053 m. The one loss is Absaraka at 90 m, where a 90 m cell's mean bed folds in roads
   and field relief. On the Soukup lake plain NIT is still 1-3 h early past km 12 (it was 2-6 h).
   `--face-rule subedge` gives the old rule.
+- **Theta blend + bed-slope gate (default since 2026-12-05).** Two changes on top of the
+  slope rule. (1) The old face discharge in the momentum update is blended with the parallel
+  face one cell upstream, q -> theta q + (1 - theta) q_up, with the adaptive weight of
+  Sridharan et al. (2020), theta = 1 - (dt/dx) min(|q|/h, sqrt(g h)), clipped to [0.7, 1]
+  (as in Nithila Devi & Kuiry 2024, Eq. 7-8; de Almeida et al. 2012). It damps the
+  local-inertial checkerboard and slows the spurious early front in steep reaches.
+  (2) The slope rule's drop is scaled by the face's mean-bed slope S0 = |dz_mean| / dx:
+  0 below 0.002 (the face falls back to `subedge`), 1 above 0.005, linear between. On a
+  gentle valley the half-fall drop at 60-90 m cells is comparable to the depth of a shallow
+  front and starved it. Results against FV1 (CSI; median arrival):
+
+  | case | slope | slope + theta + gate |
+  |---|---|---|
+  | Soukup corridor 16 m (vs FV1 8 m, 12 h) | 0.647; 10 min early | **0.682**; on time |
+  | Soukup corridor 32 m | 0.554; 40 min early | **0.575**; 20 min early |
+  | Soukup corridor 64 m | 0.445; 10 min early | 0.441; 10 min early |
+  | Soukup ravine box 16/32/64 m (vs FV1 4 m, 4 h) | 0.604 / 0.436 / 0.392 | 0.622 / 0.454 / 0.394 |
+  | Absaraka 30/60/90 m (vs FV1 10 m, 12 h) | 0.779 / 0.751 / 0.685 | 0.792 / 0.756 / 0.697 |
+
+  On the Soukup lake plain the front at km 17 moves from 3.8 h to 2.3 h early at 16 m; on
+  Absaraka the 60/90 m front goes from 30-60 min late to on time. About 10 % more wall time.
+  `--theta-min 0` and `--no-slope-gate` (or `domain.theta_min = 0`, `domain.slope_gate =
+  false`) give the previous behaviour. Also available, off by default: `--thin-cap` /
+  `--thin-slope` (cap downhill sub-edge depths at the upstream cell's mean wet depth: the
+  strongest ravine lever but it hurts broad valleys) and `--fric-seed` (no measurable effect).
 - **FREE edges** drain through the cell's own outer face with the same face rule and
   friction as an inner face (before: the cell's mean depth, which backed water up from an
   outlet channel in a wide cell). Only edge cells holding water are visited, so a flood
