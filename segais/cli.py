@@ -146,10 +146,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     do_save = out_dir is not None and 0.0 < saveint <= deck.sim_time
     k_save = 1
     adv_on = bool(getattr(deck, "advection", False))
-    use_cpu = backend in ("cpu", "auto") and not path and not adv_on
+    use_cpu = backend in ("cpu", "auto") and not path
     cpu_note = None
-    if adv_on and backend == "cpu":
-        cpu_note = "advection is numpy-only (no compiled kernel yet)"
     if use_cpu:
         try:
             from .kernel.nit_backend import nit_step_cpu, nit_speed_cpu, nit_track_cpu
@@ -212,7 +210,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         try:
             if use_cpu:
                 eta, qx, qy = nit_step_cpu(eta, qx, qy, tables, step, n=n_field,
-                                           face_rule=face_rule, friction=friction, **knobs)
+                                           face_rule=face_rule, friction=friction,
+                                           advection=adv_on, **knobs)
             else:
                 eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
                                        face_rule=face_rule, friction=friction,
