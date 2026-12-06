@@ -1,5 +1,10 @@
 # NIT baseline (frozen)
 
+> **Current defaults (2026-12-05):** face rule `slope` (since 2026-12-04), compound friction,
+> theta blend `theta_min 0.7` and bed-slope gate `(0.002, 0.005)` (segais #25), hidden-barrier
+> scan and channel sinuosity on with a fine DEM. See `README.md` in this folder. This file keeps
+> the 2026-12-03 baseline as it was decided; its numbers predate all of those changes.
+
 > **Superseded 2026-12-03 (later the same day).** The default face rule is now the
 > per-sub-edge rule and the default friction is compound (summed sub-edge conveyance).
 > The paper's Eq. 11 sums the wetted area per sub-segment, which is the per-sub-edge rule;

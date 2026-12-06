@@ -80,6 +80,10 @@ def test_thread_count_from_environment(monkeypatch):
     from segais.core.cpu import load_library
     if not load_library().core_has_openmp():
         pytest.skip("core CPU build has no OpenMP")
+    # SEGAIS_THREADS and OMP_NUM_THREADS outrank DAMSAFETY_MF_THREADS / come before it, so a
+    # setting in the caller's shell must not leak into this test
+    for k in ("SEGAIS_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.delenv(k, raising=False)
     d = _mixed_deck(ny=40, nx=33)
     monkeypatch.setenv("DAMSAFETY_MF_THREADS", "1")
     a = simulate(d, "coc", "cpu")
