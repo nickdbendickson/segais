@@ -7,13 +7,19 @@ The NIT subgrid reference solver and the shared build helper. The local-inertial
 |---|---|
 | `nit_tables.py` | Exact Nithila-style volume and common-edge face-area tables (paper Eqs. 10–11), and the exact closed-form surface-from-volume inverse. |
 | `engine_nit_ref.py` | NumPy reference local-inertial step on the Nithila tables, plus no-data walls, FREE edges and the positivity limiter. |
-| `nit_connectivity.py` | Face depths: the per-sub-edge rule (default), the older higher-sill rule, and the 4-connected flood-fill trace (same result as per-sub-edge; kept as a cross-check). |
+| `nit_connectivity.py` | Face depths: the slope rule (default), the per-sub-edge rule, the older higher-sill rule, and the 4-connected flood-fill trace (same result as per-sub-edge; kept as a cross-check). |
 | `cpu_kernels_nit.cpp`, `nit_backend.py` | OpenMP C++ build of the NIT step, bit-identical to the NumPy step for every face rule and friction; also the per-step speed and storage scan and the run-loop bookkeeping (depth, maxima, arrival), so the CPU run does no per-cell NumPy work between steps. |
 | `cpu_backend.py` | `compile_cached`: compiles a C++ kernel once per source, compiler and flags into `~/.cache/segais`, and finds OpenMP (Homebrew libomp on a Mac). |
 | `NIT_BASELINE.md` | The frozen NIT reference formulation. |
 
-`segais run deck --solver nit` (`--backend auto|cpu|numpy`, `--face-rule subedge|sill`,
-`--nit-friction compound|mean`, `--path` for the flood-fill trace on NumPy).
+`segais run deck --solver nit` (`--backend auto|cpu|numpy`, `--face-rule slope|subedge|sill|strip|strip_lin`,
+`--nit-friction compound|mean`, `--theta-min T` / `--slope-gate S_LO S_HI` / `--no-slope-gate`,
+`--path` for the flood-fill trace on NumPy).
+
+**Current NIT defaults (since 2026-12-05):** face rule `slope`, friction `compound`, theta blend
+`theta_min 0.7`, bed-slope gate `(0.002, 0.005)`, hidden-barrier scan and channel sinuosity on
+with a fine DEM. `--theta-min 0 --no-slope-gate` gives the 2026-12-04 behaviour. The sections
+below record when each default came in.
 Writes `run.max`, `run.maxVc`, `run.inittm` (arrival, hours, `h > inittm_depth`), `run.maxtm`
 (time of maximum, hours), `run.stats.json`, and depth snapshots `run-NNNN.wd` every `saveint` s
 when `0 < saveint <= sim_time`. `r=1` is plain local-inertial on the DEM; a
@@ -22,9 +28,10 @@ TOML deck can give `domain.dem_fine` and `domain.r` for the subgrid.
 Remaining optional steps: polynomial fits (paper form), a Metal build, and a full connected-component
 check inside each coarse cell.
 
-## Face rule and friction (defaults since 2026-12-03)
+## Face rule and friction (2026-12-03; the face-rule default became `slope` on 2026-12-04)
 
-- **Face rule `subedge`.** Each fine sub-edge k of a face carries depth
+- **Face rule `subedge`** (the default from 2026-12-03 to 2026-12-04; now the slope rule's
+  base, see below). Each fine sub-edge k of a face carries depth
   `max(eta_f - z_k, 0)` with `eta_f = max(eta_left, eta_right)`, so a slot or channel through
   a face conveys as soon as water stands above its own bed. The older `sill` rule kept the
   whole face shut until one side topped its highest sub-edge. With one water level per cell

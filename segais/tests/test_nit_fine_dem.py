@@ -71,3 +71,27 @@ def test_auto_crests_deck_keys(tmp_path):
     deck, _ = _block_mean_deck(tmp_path, "auto_crests = false\ncrest_min_height = 0.5\n")
     assert not deck.auto_crests and deck.crest_min_height == 0.5
     assert _run_nit_ref(deck)["auto_crests"] == "off"
+
+
+def test_cli_smoke_deck_gets_wet(tmp_path):
+    """The example deck run through the CLI moves water (it used to have no start water, so a
+    CLI run stayed dry and proved nothing)."""
+    import json
+    import shutil
+
+    from segais.cli import main
+
+    here = Path(__file__).parent.parent / "examples"
+    for solver in ("acc", "nit"):
+        case = tmp_path / solver
+        case.mkdir()
+        for f in here.iterdir():
+            shutil.copy(f, case / f.name)
+        assert main(["run", str(case / "nit_fine_dem.toml"), "--solver", solver,
+                     "--backend", "cpu"]) == 0
+        out = case / "results"
+        stats = json.loads(next(out.glob("*.stats.json")).read_text())
+        assert stats["max_velocity_mps"] > 0.1, (solver, stats["max_velocity_mps"])
+        assert abs(stats["mass_error_m3"]) < 1e-9, (solver, stats["mass_error_m3"])
+        mx = np.loadtxt(next(out.glob("*.max")), skiprows=6)
+        assert (mx > 0.01).sum() > 4, (solver, mx)      # spread past the 4 start cells
