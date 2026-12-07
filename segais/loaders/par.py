@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..deck import Deck, Series
+from ..units_check import check_dem_units
 
 
 ALLOWED = {
@@ -22,8 +23,9 @@ ALLOWED = {
     "z_units", "xy_units",
 }
 
-# Unit names that resolve to metres. ESRI ASCII grids carry no unit field, so the
-# vertical/horizontal unit can only come from the deck; see resolve_units.
+# Unit names that resolve to metres. ESRI ASCII grids carry no unit field. Two checks
+# run on every load: a .prj beside the DEM is read by units_check.check_dem_units
+# (horizontal unit only), and the deck's z_units/xy_units declaration by resolve_units.
 _METRE_UNITS = {"m", "metre", "metres", "meter", "meters"}
 _FOOT_UNITS = {
     "ft", "foot", "feet", "usft", "usfeet", "ussurveyfoot", "surveyfoot",
@@ -134,6 +136,7 @@ def load_par(par_path: str | Path) -> Deck:
     dem = wd / (par.get("demfile") or "")
     if not dem.is_file():
         raise FileNotFoundError(f"DEM not found: {dem}")
+    check_dem_units(dem)
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
     z_units, xy_units = resolve_units(par.get("z_units"), par.get("xy_units"))

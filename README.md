@@ -28,6 +28,20 @@ python -m pytest -q
 - **Primary**: TOML deck + CLI overrides (carries DEM, Manning grid, start depth, inflows and FREE edges to every solver)
 - **Later**: NetCDF/Zarr run bundles
 
+## Units
+
+Segais computes in SI: the DEM's cell size and heights, depths and every length in a deck are
+metres, flows are m3/s. It reads no coordinate system. When a `.prj` sits beside the DEM
+(`dem.prj` or `dem.asc.prj`) and says the grid is in feet or in degrees, the load stops with a
+message instead of running a wrong flood (a 10 ft cell read as 10 m); reproject to a metre
+system first. A DEM with no `.prj` is not checked by this step.
+
+The deck can also declare the DEM's units: `z_units` / `xy_units` in a `.par`, or
+`domain.z_units` / `domain.xy_units` in a TOML deck. A unit in feet (or one Segais does not
+know) stops the load. An undeclared unit loads as metres with a warning. The resolved units are
+recorded in the run's `stats.json`. Both checks run on the deck's main DEM on every load,
+and neither overrides the other. Other grids (`dem_fine`, roughness, start) are not checked.
+
 ## Usage
 
 ```bash
