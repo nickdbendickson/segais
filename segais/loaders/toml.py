@@ -10,6 +10,7 @@ except ImportError:  # Python < 3.11
     import tomli as tomllib  # type: ignore
 
 from ..deck import Deck, Series
+from ..units_check import check_dem_units
 from .par import _read_asc, _read_bci, _read_bdy
 
 
@@ -23,6 +24,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
 
     domain = cfg.get("domain", {})
     dem = wd / domain["dem"]
+    check_dem_units(dem)
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
     valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
