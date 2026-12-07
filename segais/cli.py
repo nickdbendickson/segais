@@ -438,6 +438,8 @@ def main(argv: list[str] | None = None) -> int:
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,
                 face_rule=args.face_rule, friction=args.nit_friction,
             )
+            stats.setdefault("z_units", deck.z_units)
+            stats.setdefault("xy_units", deck.xy_units)
             _write_stats(out_dir, deck.resroot, stats)
         else:
             stats = _run_core(args.solver, deck, args.backend, out_dir)

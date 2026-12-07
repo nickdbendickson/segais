@@ -4,6 +4,7 @@ Only keywords the solvers actually use are accepted.
 Anything else raises immediately so a deck cannot silently drop physics.
 """
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,62 @@ ALLOWED = {
     "sim_time", "simtime", "initial_tstep", "cfl", "theta",
     "massint", "saveint", "startfile", "start",
     "dirroot", "resroot", "physicalinflow", "1dfriction",
+    "z_units", "xy_units",
 }
+
+# Unit names that resolve to metres. ESRI ASCII grids carry no unit field, so the
+# vertical/horizontal unit can only come from the deck; see resolve_units.
+_METRE_UNITS = {"m", "metre", "metres", "meter", "meters"}
+_FOOT_UNITS = {
+    "ft", "foot", "feet", "usft", "usfeet", "ussurveyfoot", "surveyfoot",
+    "intlfoot", "internationalfoot", "ussurveyfeet",
+}
+
+
+def _norm_unit(v: Any) -> str | None:
+    if v is None:
+        return None
+    return str(v).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
+def resolve_units(z_decl: Any, xy_decl: Any) -> tuple[str, str]:
+    """Resolve declared vertical/horizontal grid units, or refuse.
+
+    Segais solves in SI (metres). An ESRI ASCII grid has no unit field, so a DEM in
+    feet read as metres silently inflates every elevation and depth by ~3.28x, which
+    flips the ACER TM-11 hazard class. Rather than guess or silently mis-scale, a
+    *non-metre* declaration is refused here (reproject to a metre CRS first), and an
+    *undeclared* unit raises a warning and is recorded as an unverified metre
+    assumption. Returns the (vertical, horizontal) unit strings to stamp on the Deck
+    and thence the run's stats.json.
+    """
+    def one(decl: Any, axis: str) -> tuple[str, bool]:
+        norm = _norm_unit(decl)
+        if norm is None:
+            return "metres (assumed; unverified)", True
+        if norm in _METRE_UNITS:
+            return "metres (declared)", False
+        if norm in _FOOT_UNITS or "foot" in norm or "feet" in norm:
+            raise ValueError(
+                f"{axis}_units {decl!r} is feet: Segais solves in metres and does not "
+                f"convert units. Reproject/convert the grid to a metre CRS (e.g. "
+                f"gdalwarp -t_srs, or scale by 0.3048) and declare "
+                f"'{axis}_units metres'.")
+        raise ValueError(
+            f"unrecognised {axis}_units {decl!r}; supply a metre grid and declare "
+            f"'{axis}_units metres' (Segais solves in SI).")
+
+    z_str, z_warn = one(z_decl, "z")
+    xy_str, xy_warn = one(xy_decl, "xy")
+    if z_warn or xy_warn:
+        warnings.warn(
+            "DEM units were not declared; Segais is assuming metres. A grid in feet "
+            "read as metres inflates depths ~3.28x and can flip the hazard class. "
+            "Declare z_units/xy_units (.par) or domain.z_units/xy_units (.toml) to "
+            "silence this and record the basis in the run outputs.",
+            stacklevel=3,
+        )
+    return z_str, xy_str
 # Present on older Absaraka decks. They do not change any Segais step:
 # acceleration selects ACC, hazard/elevoff/depthoff only shift published rasters.
 IGNORED = {"acceleration", "hazard", "elevoff", "depthoff"}
@@ -80,6 +136,7 @@ def load_par(par_path: str | Path) -> Deck:
         raise FileNotFoundError(f"DEM not found: {dem}")
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
+    z_units, xy_units = resolve_units(par.get("z_units"), par.get("xy_units"))
     valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
 
     n_def = float(par.get("fpfric", 0.05))
@@ -117,6 +174,7 @@ def load_par(par_path: str | Path) -> Deck:
     sim_time = float(par.get("sim_time", par.get("simtime", 0.0)))
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
+        z_units=z_units, xy_units=xy_units,
         sources=sources, free=free,
         sim_time=sim_time,
         initial_tstep=float(par.get("initial_tstep", 10.0)),

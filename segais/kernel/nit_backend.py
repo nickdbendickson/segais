@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .nit_tables import zmean
+from .._limits import check_grid_index_safe
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "cpu_kernels_nit.cpp"
@@ -116,6 +117,7 @@ def nit_step_cpu(eta, qx, qy, tables, dt, n=0.05, face_rule="slope", friction="c
         raise ValueError("the 'strip' face rules need the fine DEM blocks (build_tables with z_fine)")
     lib = _build()
     ny, nx = eta.shape
+    check_grid_index_safe(ny, nx)
     c = _arrays(tables)
     s, fx, fy = c["s"], c["fx"], c["fy"]
     n_cell = np.ascontiguousarray(np.broadcast_to(np.asarray(n, float), (ny, nx)), dtype=np.float64)
@@ -161,6 +163,7 @@ def nit_speed_cpu(eta, qx, qy, tables, face_rule="slope"):
         raise ValueError(f"face rule must be one of {tuple(FACE_RULE_CODE)}, not {face_rule!r}")
     lib = _build()
     ny, nx = eta.shape
+    check_grid_index_safe(ny, nx)
     P = ctypes.POINTER(ctypes.c_double)
     c = _arrays(tables)
     s, fx, fy = c["s"], c["fx"], c["fy"]

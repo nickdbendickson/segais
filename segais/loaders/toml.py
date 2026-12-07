@@ -10,7 +10,7 @@ except ImportError:  # Python < 3.11
     import tomli as tomllib  # type: ignore
 
 from ..deck import Deck, Series
-from .par import _read_asc, _read_bci, _read_bdy
+from .par import _read_asc, _read_bci, _read_bdy, resolve_units
 
 
 def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck:
@@ -25,6 +25,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     dem = wd / domain["dem"]
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
+    z_units, xy_units = resolve_units(domain.get("z_units"), domain.get("xy_units"))
     valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
 
     n_def = float(domain.get("roughness", 0.05))
@@ -84,6 +85,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
 
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
+        z_units=z_units, xy_units=xy_units,
         sources=sources, free=free,
         sim_time=sim_time,
         initial_tstep=float(time.get("initial_tstep", 10.0)),
