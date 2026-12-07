@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from ..deck import Deck, Series
+from ..units_check import check_dem_units
 
 
 ALLOWED = {
@@ -78,6 +79,7 @@ def load_par(par_path: str | Path) -> Deck:
     dem = wd / (par.get("demfile") or "")
     if not dem.is_file():
         raise FileNotFoundError(f"DEM not found: {dem}")
+    check_dem_units(dem)
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
     valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
