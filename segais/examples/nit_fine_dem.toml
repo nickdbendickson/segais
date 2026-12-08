@@ -10,7 +10,8 @@ dx_fine = 1.0
 roughness = 0.05
 start = "start.asc"
 # Segais solves in SI. Declare the DEM's vertical/horizontal units (metres); a
-# non-metre declaration is refused, and an undeclared unit warns. See loaders.resolve_units.
+# non-metre declaration is refused, and an undeclared unit warns. See
+# segais/loaders/par.py resolve_units.
 z_units = "metres"
 xy_units = "metres"
 

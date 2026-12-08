@@ -283,6 +283,27 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     return stats
 
 
+def _copy_fine_prj(deck_path: Path, grids) -> None:
+    """Give the conditioned grids the fine DEM's .prj, so a deck that loads them is still
+    unit-checked."""
+    import shutil
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11
+        import tomli as tomllib  # type: ignore
+    from .units_check import prj_beside
+    with open(deck_path, "rb") as f:
+        src = tomllib.load(f).get("domain", {}).get("dem_fine")
+    prj = prj_beside(deck_path.parent / src) if src else None
+    if prj is None:
+        return
+    for g in grids:
+        dst = Path(g).with_suffix(".prj")
+        if dst.exists() and dst.samefile(prj):   # re-conditioning an earlier output
+            continue
+        shutil.copyfile(prj, dst)
+
+
 def _condition(deck_path: Path, out: str | None, name: str | None) -> int:
     """Condition a deck's fine DEM as its [terrain] table says and write the results."""
     from .grid import condition_from_config
@@ -298,6 +319,7 @@ def _condition(deck_path: Path, out: str | None, name: str | None) -> int:
                                 nodata=deck.nodata_fine)
     out_dir = Path(out) if out else deck_path.parent / deck.dirroot
     paths = res.write(out_dir, name or deck.resroot, nodata=deck.nodata_fine)
+    _copy_fine_prj(deck_path, (paths["fine"], paths["delta"]))
     s = res.summary()
     for e in res.log:
         label = f" {e['name']}" if e.get("name") is not None else ""

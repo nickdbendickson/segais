@@ -5,6 +5,10 @@ dem = "dem.asc"
 roughness = 0.06
 # roughness_file = "n.asc"
 arrival_depth = 0.0305
+# Segais solves in metres. Declare the DEM's units once you have checked them: feet are
+# refused (convert first), and an undeclared unit loads as metres with a warning.
+# z_units = "metres"
+# xy_units = "metres"
 
 [time]
 sim_time = 43200.0

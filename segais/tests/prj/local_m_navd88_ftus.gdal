@@ -1,0 +1,1 @@
+COMPD_CS["Site + NAVD88 ftUS",LOCAL_CS["Site",LOCAL_DATUM["Site",32767],UNIT["metre",1],AXIS["Easting",EAST],AXIS["Northing",NORTH]],VERT_CS["NAVD88 height (ftUS)",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["US survey foot",0.304800609601219],AXIS["Gravity-related height",UP]]]
