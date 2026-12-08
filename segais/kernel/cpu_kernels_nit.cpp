@@ -272,7 +272,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
 #endif
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx - 1; ++i) {
-            const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
+            const double* zf = faces_x + ((static_cast<size_t>(j) * (nx + 1) + (i + 1)) * nedge);
             double& q = qx[j * (nx + 1) + i + 1];
             if (std::max(eta[j * nx + i], eta[j * nx + i + 1]) <= fxmin[j * (nx + 1) + i + 1]) {
                 q = 0.0;
@@ -303,7 +303,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
 #endif
     for (int j = 0; j < ny - 1; ++j) {
         for (int i = 0; i < nx; ++i) {
-            const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
+            const double* zf = faces_y + ((static_cast<size_t>(j + 1) * nx + i) * nedge);
             double& q = qy[(j + 1) * nx + i];
             if (std::max(eta[j * nx + i], eta[(j + 1) * nx + i]) <= fymin[(j + 1) * nx + i]) {
                 q = 0.0;
@@ -345,7 +345,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
             if (j > 0) out += std::max(-qy[j * nx + i], 0.0);
             if (!(out > 0.0)) continue;
             double need = out * dt * dx;
-            const double* s = s_sorted + ((j * nx + i) * nsub);
+            const double* s = s_sorted + ((static_cast<size_t>(j) * nx + i) * nsub);
             double V = cell_volume(s, nsub, eta[j * nx + i], asub);
             if (need > V) fac[j * nx + i] = V / need;
         }
@@ -382,7 +382,7 @@ int nit_step_cpu(double* eta, double* qx, double* qy,
                 eta[j * nx + i] = zbed[j * nx + i];
                 continue;
             }
-            const double* s = s_sorted + ((j * nx + i) * nsub);
+            const double* s = s_sorted + ((static_cast<size_t>(j) * nx + i) * nsub);
             double V_old = cell_volume(s, nsub, eta[j * nx + i], asub);
             double V_new = std::max(V_old + dV, 0.0);
             eta[j * nx + i] = invert_eta(s, nsub, V_new, asub, s[0]);
@@ -446,7 +446,7 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
 #endif
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx - 1; ++i) {
-            const double* zf = faces_x + ((j * (nx + 1) + (i + 1)) * nedge);
+            const double* zf = faces_x + ((static_cast<size_t>(j) * (nx + 1) + (i + 1)) * nedge);
             double el = eta[j * nx + i], er = eta[j * nx + i + 1];
             if (std::max(el, er) <= fxmin[j * (nx + 1) + i + 1]) continue;
             const double* bl = face_rule >= 3 ? blocks + (size_t)(j * nx + i) * r * r : nullptr;
@@ -461,8 +461,8 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
             }
             if (h > h_dry) {
                 double ef = std::max(el, er);
-                double al = wet_area(s_sorted + (j * nx + i) * nsub, nsub, ef, asub);
-                double ar = wet_area(s_sorted + (j * nx + i + 1) * nsub, nsub, ef, asub);
+                double al = wet_area(s_sorted + (static_cast<size_t>(j) * nx + i) * nsub, nsub, ef, asub);
+                double ar = wet_area(s_sorted + (static_cast<size_t>(j) * nx + i + 1) * nsub, nsub, ef, asub);
                 double a = std::max(std::min(al, ar), asub);
                 double r = std::sqrt(G * std::min(h, h_cap) / a);
                 if (r > best) best = r;
@@ -477,7 +477,7 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
 #endif
     for (int j = 0; j < ny - 1; ++j) {
         for (int i = 0; i < nx; ++i) {
-            const double* zf = faces_y + (((j + 1) * nx + i) * nedge);
+            const double* zf = faces_y + ((static_cast<size_t>(j + 1) * nx + i) * nedge);
             double el = eta[j * nx + i], er = eta[(j + 1) * nx + i];
             if (std::max(el, er) <= fymin[(j + 1) * nx + i]) continue;
             const double* bl = face_rule >= 3 ? blocks + (size_t)(j * nx + i) * r * r : nullptr;
@@ -489,8 +489,8 @@ extern "C" double nit_speed_cpu(const double* eta, const double* qx, const doubl
                 vface[j * nx + i] = std::fabs(qy[(j + 1) * nx + i]) / std::min(h, h_cap);
             if (h > h_dry) {
                 double ef = std::max(el, er);
-                double al = wet_area(s_sorted + (j * nx + i) * nsub, nsub, ef, asub);
-                double ar = wet_area(s_sorted + ((j + 1) * nx + i) * nsub, nsub, ef, asub);
+                double al = wet_area(s_sorted + (static_cast<size_t>(j) * nx + i) * nsub, nsub, ef, asub);
+                double ar = wet_area(s_sorted + (static_cast<size_t>(j + 1) * nx + i) * nsub, nsub, ef, asub);
                 double a = std::max(std::min(al, ar), asub);
                 double r = std::sqrt(G * std::min(h, h_cap) / a);
                 if (r > best) best = r;

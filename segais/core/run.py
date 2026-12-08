@@ -323,6 +323,8 @@ def run_deck(deck, solver, backend="auto", out_dir=None, theta=None, threads=Non
     write_asc(out / f"{root}.inittm", np.where(tr.inittm >= 0.0, tr.inittm / 3600.0, P.NODATA),
               res.valid, deck)
     write_asc(out / f"{root}.maxtm", np.where(never, P.NODATA, tr.maxtm / 3600.0), res.valid, deck)
+    res.stats.setdefault("z_units", deck.z_units)
+    res.stats.setdefault("xy_units", deck.xy_units)
     with open(out / f"{root}.stats.json", "w") as f:
         json.dump(res.stats, f, indent=2)
     return res.stats

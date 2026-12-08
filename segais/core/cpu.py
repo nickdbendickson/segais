@@ -11,6 +11,7 @@ import os
 import numpy as np
 
 from . import params as P
+from .._limits import check_grid_index_safe
 
 _SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu.cpp")
 _LIB = None
@@ -72,6 +73,7 @@ class CpuBackend:
         from segais.kernel.cpu_backend import threads_wanted
         self.lib = load_library(log)
         ny, nx = grid.z.shape
+        check_grid_index_safe(ny, nx)
         self.threads = int(self.lib.core_threads(int(threads or threads_wanted(ny * nx))))
         self.grid = grid
         c = Config()

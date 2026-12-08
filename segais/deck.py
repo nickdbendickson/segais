@@ -26,6 +26,13 @@ class Deck:
     nodata: float = -9999.0
     valid: np.ndarray | None = None        # bool mask; None => all finite
 
+    # Resolved grid units. Segais solves in SI; the loaders refuse a non-metre
+    # declaration and record here whether metres were declared or only assumed, so
+    # the basis is stamped into every run's stats.json (a feet DEM read as metres
+    # inflates depth ~3.28x and flips the ACER TM-11 hazard class).
+    z_units: str = "metres"
+    xy_units: str = "metres"
+
     sources: list[tuple[int, int, Series]] = field(default_factory=list)
     free: set[str] = field(default_factory=set)   # {"N","S","E","W"}
 

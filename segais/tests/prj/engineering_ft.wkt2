@@ -1,0 +1,1 @@
+ENGCRS["Site grid",EDATUM["Site"],CS[Cartesian,2],AXIS["easting (X)",east,ORDER[1]],AXIS["northing (Y)",north,ORDER[2]],LENGTHUNIT["foot",0.3048]]

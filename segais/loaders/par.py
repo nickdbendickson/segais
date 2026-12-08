@@ -4,6 +4,7 @@ Only keywords the solvers actually use are accepted.
 Anything else raises immediately so a deck cannot silently drop physics.
 """
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,91 @@ ALLOWED = {
     "sim_time", "simtime", "initial_tstep", "cfl", "theta",
     "massint", "saveint", "startfile", "start",
     "dirroot", "resroot", "physicalinflow", "1dfriction",
+    "z_units", "xy_units",
 }
+
+# Unit names that resolve to metres. ESRI ASCII grids carry no unit field. Two checks
+# run on every load: a .prj beside each grid is read by units_check.check_dem_units
+# (horizontal unit; height unit too for grids of heights or depths), and the deck's
+# z_units/xy_units declaration by resolve_units.
+_METRE_UNITS = {"m", "metre", "metres", "meter", "meters"}
+_FOOT_UNITS = {
+    "ft", "foot", "feet", "usft", "usfeet", "ussurveyfoot", "surveyfoot",
+    "intlfoot", "internationalfoot", "ussurveyfeet",
+}
+
+
+def _norm_unit(v: Any) -> str | None:
+    if v is None:
+        return None
+    return str(v).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
+def _declare(axis: str, syntax: str) -> str:
+    """How to declare metres for `axis` in this deck format."""
+    if syntax == "toml":
+        return f'{axis}_units = "metres" in the [domain] table'
+    return f"'{axis}_units metres'"
+
+
+def resolve_units(z_decl: Any, xy_decl: Any, syntax: str = "par") -> tuple[str, str]:
+    """Resolve declared vertical/horizontal grid units, or refuse.
+
+    Segais solves in SI (metres). An ESRI ASCII grid has no unit field, so a DEM in
+    feet read as metres silently inflates every elevation and depth by ~3.28x, which
+    flips the ACER TM-11 hazard class. Rather than guess or silently mis-scale, a
+    *non-metre* declaration is refused here (convert the grid to metres first), and an
+    *undeclared* unit raises a warning and is recorded as an unverified metre
+    assumption. Returns the (vertical, horizontal) unit strings to stamp on the Deck
+    and thence the run's stats.json. `syntax` ("par" or "toml") picks how the messages
+    spell the declaration.
+    """
+    def one(decl: Any, axis: str) -> tuple[str, bool]:
+        norm = _norm_unit(decl)
+        if norm is None:
+            return "metres (assumed; unverified)", True
+        if norm in _METRE_UNITS:
+            return "metres (declared)", False
+        if norm in _FOOT_UNITS or "foot" in norm or "feet" in norm:
+            if axis == "z":
+                fix = ("Convert the heights to metres, one way only: multiply them by 0.3048 "
+                       "(US survey feet: 0.3048006), keeping them as floating point (for "
+                       "example gdal_calc.py --type=Float32), or, if the grid's .prj records "
+                       "its vertical CRS in feet as WKT on NAVD88 or NGVD29, reproject to the "
+                       "same vertical datum in metres, which GDAL 3.4 or later does by "
+                       "converting them (in UTM zone 14N: gdalwarp -s_srs <the grid's .prj> "
+                       "-t_srs EPSG:26914+5703 -ot Float32 for NAVD88, EPSG:26914+7968 for "
+                       "NGVD29)")
+            else:
+                fix = ("Reproject the grid to a metre CRS, for example gdalwarp -s_srs <the "
+                       "grid's .prj, or its CRS code if it has none, such as EPSG:2265> -t_srs "
+                       "EPSG:26914 -ot Float32 -tr 10 10 (without a source CRS gdalwarp only "
+                       "relabels the grid). If that CRS has a vertical CRS on NAVD88 or "
+                       "NGVD29, keep it in metres in the target (EPSG:26914+5703 or "
+                       "EPSG:26914+7968): GDAL 3.4 or later then converts heights in feet. "
+                       "For any other vertical CRS add -novshift, or GDAL may shift the "
+                       "heights to another datum or to ellipsoidal heights. Multiply heights "
+                       "in feet that GDAL did not convert by 0.3048, keeping them as floating "
+                       "point")
+            raise ValueError(
+                f"{axis}_units {decl!r} is feet: Segais solves in metres and does not "
+                f"convert units. {fix}, then declare {_declare(axis, syntax)}. If the grid "
+                "is already in metres, only change the declaration.")
+        raise ValueError(
+            f"unrecognised {axis}_units {decl!r}; supply a metre grid and declare "
+            f"{_declare(axis, syntax)} (Segais solves in SI).")
+
+    z_str, z_warn = one(z_decl, "z")
+    xy_str, xy_warn = one(xy_decl, "xy")
+    if z_warn or xy_warn:
+        warnings.warn(
+            "DEM units were not declared; Segais is assuming metres. A grid in feet "
+            "read as metres inflates depths ~3.28x and can flip the hazard class. "
+            "Declare z_units/xy_units (in a .toml deck, in its [domain] table) to "
+            "silence this and record the basis in the run outputs.",
+            stacklevel=3,
+        )
+    return z_str, xy_str
 # Present on older Absaraka decks. They do not change any Segais step:
 # acceleration selects ACC, hazard/elevoff/depthoff only shift published rasters.
 IGNORED = {"acceleration", "hazard", "elevoff", "depthoff"}
@@ -82,12 +167,14 @@ def load_par(par_path: str | Path) -> Deck:
     check_dem_units(dem)
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
+    z_units, xy_units = resolve_units(par.get("z_units"), par.get("xy_units"))
     valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
 
     n_def = float(par.get("fpfric", 0.05))
     n = np.full((ny, nx), n_def, dtype=np.float64)
     nfile = par.get("manningfile") or par.get("nfile")
     if nfile:
+        check_dem_units(wd / nfile, heights=False, what="roughness grid")
         n_arr, *_rest, n_nodata = _read_asc(wd / nfile)
         good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
         n = np.where(good, n_arr, n)
@@ -95,6 +182,7 @@ def load_par(par_path: str | Path) -> Deck:
     h0 = None
     start = par.get("startfile") or par.get("start")
     if start:
+        check_dem_units(wd / start, what="start grid")
         h_arr, *_rest, h_nodata = _read_asc(wd / start)
         good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
         h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
@@ -119,6 +207,7 @@ def load_par(par_path: str | Path) -> Deck:
     sim_time = float(par.get("sim_time", par.get("simtime", 0.0)))
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
+        z_units=z_units, xy_units=xy_units,
         sources=sources, free=free,
         sim_time=sim_time,
         initial_tstep=float(par.get("initial_tstep", 10.0)),

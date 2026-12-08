@@ -11,7 +11,7 @@ except ImportError:  # Python < 3.11
 
 from ..deck import Deck, Series
 from ..units_check import check_dem_units
-from .par import _read_asc, _read_bci, _read_bdy
+from .par import _read_asc, _read_bci, _read_bdy, resolve_units
 
 
 def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck:
@@ -27,17 +27,21 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     check_dem_units(dem)
     z, xll, yll, dx, nodata = _read_asc(dem)
     ny, nx = z.shape
+    z_units, xy_units = resolve_units(domain.get("z_units"), domain.get("xy_units"),
+                                      syntax="toml")
     valid = np.isfinite(z) & ~np.isclose(z, nodata, atol=1e-4)
 
     n_def = float(domain.get("roughness", 0.05))
     n = np.full((ny, nx), n_def, dtype=np.float64)
     if "roughness_file" in domain:
+        check_dem_units(wd / domain["roughness_file"], heights=False, what="roughness grid")
         n_arr, *_rest, n_nodata = _read_asc(wd / domain["roughness_file"])
         good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
         n = np.where(good, n_arr, n)
 
     h0 = None
     if "start" in domain:
+        check_dem_units(wd / domain["start"], what="start grid")
         h_arr, *_rest, h_nodata = _read_asc(wd / domain["start"])
         good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
         h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
@@ -68,6 +72,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     dx_fine = 0.0
     nodata_fine = -9999.0
     if "dem_fine" in domain:
+        check_dem_units(wd / domain["dem_fine"], what="fine DEM")
         z_fine, *_rest, nodata_fine = _read_asc(wd / domain["dem_fine"])
         if z_fine.shape != (ny * r, nx * r):
             raise ValueError(
@@ -86,6 +91,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
 
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
+        z_units=z_units, xy_units=xy_units,
         sources=sources, free=free,
         sim_time=sim_time,
         initial_tstep=float(time.get("initial_tstep", 10.0)),

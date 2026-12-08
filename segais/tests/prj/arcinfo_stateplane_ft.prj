@@ -1,0 +1,7 @@
+Projection    STATEPLANE
+Fipszone      3301
+Datum         NAD83
+Spheroid      GRS80
+Units         FEET
+Zunits        NO
+Parameters
