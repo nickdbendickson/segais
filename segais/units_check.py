@@ -4,8 +4,8 @@ Segais computes in SI: a DEM's cell size and heights are read as metres. It does
 reproject or convert units, so a grid laid out in feet or in degrees ran without an error and
 gave a wrong flood (a 10 ft cell read as 10 m). When a .prj file sits beside a grid
 (``dem.prj`` or ``dem.asc.prj``, the usual companion of an ESRI ASCII grid) it is read here.
-A horizontal unit other than the metre stops the load, as do degrees and a Mercator projection
-(Web Mercator), whose grid metres are not ground metres. For a grid of heights or depths the
+A horizontal unit other than the metre stops the load, as do degrees and a Mercator or Plate
+Carree projection (Web Mercator), whose grid metres are not ground metres. For a grid of heights or depths the
 vertical CRS is read too: a height unit other than the metre stops it.
 
 A grid with no .prj cannot be judged and passes this check, and so does a .prj with no vertical
@@ -43,6 +43,9 @@ _ANGLE_WORDS = ("degree", "radian", "grad", "gon", "arc")
 _MERCATOR = ("is a Mercator projection, whose grid metres are ground metres only along its "
              "standard parallel (for Web Mercator, EPSG:3857, the equator: at 47-49 degrees "
              "north one of its grid metres is about 0.67 m on the ground)")
+_EQUIRECT = ("is an equidistant cylindrical (Plate Carree) projection, whose east-west grid "
+             "metres are ground metres only along its standard parallel (with the equator as "
+             "that parallel, about 0.67 m on the ground at 47-49 degrees north)")
 _DEGREES = "is in degrees of longitude and latitude"
 
 # The ArcInfo .prj that older tools still write beside an ASCII grid: keyword lines, no WKT.
@@ -131,6 +134,8 @@ def wkt_problem(wkt: str) -> str:
     method = _METHOD_RE.search(part)
     if method and _is_mercator(method.group(1)):
         return _MERCATOR
+    if method and _is_equirectangular(method.group(1)):
+        return _EQUIRECT
     unit = _horizontal_unit(part)
     if unit is None or _is_metre(unit[1]):
         return ""
@@ -140,6 +145,16 @@ def wkt_problem(wkt: str) -> str:
 def _is_mercator(method: str) -> bool:
     name = method.lower()
     return "mercator" in name and "transverse" not in name and "oblique" not in name
+
+
+def _is_equirectangular(method: str) -> bool:
+    name = re.sub(r"[^a-z]", "", method.lower())
+    return any(w in name for w in ("equirectangular", "equidistantcylindrical", "platecarree"))
+
+
+def _q(name: str) -> str:
+    """A file name as it can be pasted into a shell command."""
+    return f'"{name}"' if any(c.isspace() for c in name) else name
 
 
 def _is_metre(factor: float) -> bool:
@@ -173,6 +188,8 @@ def _arcinfo_problem(text: str) -> str:
         return _DEGREES
     if kind == "mercator":
         return _MERCATOR
+    if kind in ("equirectangular", "platecarree", "equidistant_cylindrical"):
+        return _EQUIRECT
     units = _ARC_UNITS_RE.search(text)
     if units is None:
         return ""
@@ -348,7 +365,7 @@ def _warp(dem: Path, prj: Path, wkt: str, target: str, bom: bool,
                  "and ignores beside the grid: save it again without one (as ASCII, or UTF-8 "
                  "without a BOM) first. ")
     if _is_wkt(wkt):
-        return (f"gdalwarp -s_srs {prj.name} {opts}",
+        return (f"gdalwarp -s_srs {_q(prj.name)} {opts}",
                 first + "-s_srs hands GDAL the .prj, which its ASCII-grid driver does not read "
                 "in every form or name. ")
     own = dem.with_suffix(".prj").name

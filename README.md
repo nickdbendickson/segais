@@ -37,8 +37,8 @@ wrong units instead of running a wrong flood (a 10 ft cell read as 10 m):
 - **The `.prj` beside each grid** (`dem.prj` or `dem.asc.prj`, in WKT1, ESRI, WKT2 or the old
   ArcInfo form; the DEM, `dem_fine`, the roughness grid and the start grid). Degrees, a
   horizontal unit other than the metre (in a map projection or a local site system), or a
-  Mercator projection (a Web Mercator grid metre,
-  EPSG:3857, is about 0.67 m on the ground in North Dakota) stop the load. For the grids of
+  Mercator or Plate Carree projection (a Web Mercator grid metre, EPSG:3857, is about 0.67 m on
+  the ground in North Dakota) stop the load. For the grids of
   heights or depths (DEM, `dem_fine`, start) a height unit other than the metre stops it too.
   A grid with no `.prj` is not checked by this step, and a `.prj` with no vertical CRS says
   nothing about the heights.

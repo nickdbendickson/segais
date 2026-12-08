@@ -205,3 +205,32 @@ def test_every_multiply_route_says_floating_point(tmp_path, name, replace):
         text = text.replace(*replace)
     msg = _stop(tmp_path, text)
     assert "multiply" in msg.lower() and "floating point" in msg and "--type=Float32" in msg
+
+
+# -- Plate Carree, quoting, the declaration ------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["plate_carree.esri", "equidistant_cylindrical.wkt2",
+                                  "equirectangular.gdal"])
+def test_plate_carree_stops(tmp_path, name):
+    # East-west grid metres are ground metres only along the standard parallel, as in Mercator.
+    assert "Plate Carree" in wkt_problem(_read(name))
+    msg = _stop(tmp_path, _read(name))
+    assert "only along its standard parallel" in msg and "-t_srs EPSG:26914" in msg
+
+
+def test_equidistant_conic_is_not_plate_carree():
+    wkt = ('PROJCS["x",GEOGCS["NAD83",UNIT["degree",0.0174532925199433]],'
+           'PROJECTION["Equidistant_Conic"],UNIT["metre",1]]')
+    assert wkt_problem(wkt) == ""
+
+
+def test_a_prj_name_with_a_space_is_quoted(tmp_path):
+    msg = _stop(tmp_path, _read("sp_ngvd29_ftus.esri"), prj="my dem.prj", grid="my dem.asc")
+    assert 'gdalwarp -s_srs "my dem.prj" -t_srs' in msg
+
+
+def test_the_declaration_message_says_a_converted_grid_needs_only_the_declaration():
+    from segais.loaders.par import resolve_units
+    for decl in ({"z_decl": "ft", "xy_decl": "m"}, {"z_decl": "m", "xy_decl": "ft"}):
+        with pytest.raises(ValueError, match="already in metres, only change the declaration"):
+            resolve_units(**decl)

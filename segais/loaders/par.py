@@ -88,7 +88,8 @@ def resolve_units(z_decl: Any, xy_decl: Any, syntax: str = "par") -> tuple[str, 
                        "point")
             raise ValueError(
                 f"{axis}_units {decl!r} is feet: Segais solves in metres and does not "
-                f"convert units. {fix}, then declare {_declare(axis, syntax)}.")
+                f"convert units. {fix}, then declare {_declare(axis, syntax)}. If the grid "
+                "is already in metres, only change the declaration.")
         raise ValueError(
             f"unrecognised {axis}_units {decl!r}; supply a metre grid and declare "
             f"{_declare(axis, syntax)} (Segais solves in SI).")
