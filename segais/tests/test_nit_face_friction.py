@@ -4,16 +4,15 @@ The per-sub-edge rule is the default, equals the flood-fill trace, and lets a sl
 where the higher-sill rule keeps the face shut. Compound friction gives the steady
 discharge K sqrt(S) / n from the summed sub-edge conveyance. The compiled kernel matches
 the NumPy reference for every rule and friction."""
-import shutil
-
 import numpy as np
 import pytest
 
+from segais.kernel.cpu_backend import find_compiler
 from segais.kernel.engine_nit_ref import face_discharge, nit_step
 from segais.kernel.nit_connectivity import face_depths
 from segais.kernel.nit_tables import build_tables
 
-HAVE_CXX = any(shutil.which(c) for c in ("c++", "g++", "clang++"))
+HAVE_CXX = find_compiler() is not None
 
 
 def _random_state(seed=3, r=4, ny=3, nx=4):

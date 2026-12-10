@@ -1,12 +1,11 @@
 """Channel sinuosity per coarse cell (segais.grid.sinuosity) and its use in NIT runs."""
-import shutil
-
 import numpy as np
 import pytest
 
 from segais.grid.sinuosity import cell_sinuosity, flow_tree, flow_tree_py
+from segais.kernel.cpu_backend import find_compiler
 
-HAVE_CXX = any(shutil.which(c) for c in ("c++", "g++", "clang++"))
+HAVE_CXX = find_compiler() is not None
 
 
 def _valley(meander: bool, nx=600, ny=100, dx=2.0):

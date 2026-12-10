@@ -9,7 +9,7 @@ The NIT subgrid reference solver and the shared build helper. The local-inertial
 | `engine_nit_ref.py` | NumPy reference local-inertial step on the Nithila tables, plus no-data walls, FREE edges and the positivity limiter. |
 | `nit_connectivity.py` | Face depths: the slope rule (default), the per-sub-edge rule, the older higher-sill rule, and the 4-connected flood-fill trace (same result as per-sub-edge; kept as a cross-check). |
 | `cpu_kernels_nit.cpp`, `nit_backend.py` | OpenMP C++ build of the NIT step, bit-identical to the NumPy step for every face rule and friction; also the per-step speed and storage scan and the run-loop bookkeeping (depth, maxima, arrival), so the CPU run does no per-cell NumPy work between steps. |
-| `cpu_backend.py` | `compile_cached`: compiles a C++ kernel once per source, compiler and flags into `~/.cache/segais`, and finds OpenMP (Homebrew libomp on a Mac). |
+| `cpu_backend.py` | `compile_cached`: compiles a C++ kernel once per source, compiler and flags into `~/.cache/segais`, and finds OpenMP (Homebrew libomp on a Mac). Picks CXX/`c++`/`g++`/`clang++` via a standard-library smoke compile so a header-less `c++` falls back to `g++`. |
 | `NIT_BASELINE.md` | The frozen NIT reference formulation. |
 
 `segais run deck --solver nit` (`--backend auto|cpu|numpy`, `--face-rule slope|subedge|sill|strip|strip_lin`,
