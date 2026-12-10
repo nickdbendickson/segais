@@ -5,6 +5,7 @@ and OMP_NUM_THREADS; idle threads sleep (OMP_WAIT_POLICY=PASSIVE) unless SEGAIS_
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import sys
 
@@ -17,6 +18,48 @@ class BackendError(RuntimeError):
 # step outweighs the work: a 1,200-cell deck ran 4x slower on 4 threads than on 1, a
 # 10,000-cell deck 1.3x slower, a 56,000-cell deck 1.6x faster.
 CELLS_PER_THREAD = 16384
+
+# A PATH hit for `c++` is not enough: on some VMs / Ubuntu images `c++` is clang without
+# libstdc++/libc++ headers, so `int main(){}` passes while `#include <algorithm>` fails.
+# Prefer CXX, then c++, then g++, then clang++; keep the first that passes this smoke.
+_SMOKE_SRC = b"#include <algorithm>\nint main(){return 0;}\n"
+_CXX_CACHE = {}  # CXX-env key -> absolute path or None
+
+
+def _cxx_smoke(cxx: str) -> bool:
+    """True if `cxx` can parse a tiny program that needs the C++ standard library."""
+    try:
+        r = subprocess.run(
+            [cxx, "-fsyntax-only", "-xc++", "-"],
+            input=_SMOKE_SRC,
+            capture_output=True,
+            timeout=30,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def find_compiler():
+    """Return a C++ driver that can compile our kernels, or None.
+
+    Honours CXX when set. Tries c++, g++, clang++ and keeps the first that passes a
+    standard-library smoke compile — existence on PATH alone is not enough.
+    """
+    key = os.environ.get("CXX") or ""
+    if key in _CXX_CACHE:
+        return _CXX_CACHE[key]
+    seen = set()
+    for name in (os.environ.get("CXX"), "c++", "g++", "clang++"):
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        path = shutil.which(name)
+        if path and _cxx_smoke(path):
+            _CXX_CACHE[key] = path
+            return path
+    _CXX_CACHE[key] = None
+    return None
 
 
 def threads_wanted(cells=None) -> int:
@@ -58,8 +101,11 @@ def passive_openmp() -> None:
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 
-def _openmp_flags():
+def _openmp_flags(cxx=None):
     """Return (compile_flags, link_flags) that enable OpenMP, or ([], []) if unavailable."""
+    cxx = cxx or find_compiler()
+    if not cxx:
+        return [], []
     sets = [( ["-fopenmp"], ["-fopenmp"] )]
     if sys.platform == "darwin":
         for prefix in ("/opt/homebrew/opt/libomp", "/usr/local/opt/libomp"):
@@ -69,12 +115,11 @@ def _openmp_flags():
                     ["-Xpreprocessor", "-fopenmp", f"-I{os.path.join(prefix, 'include')}"],
                     ["-L" + lib, "-lomp"],
                 ))
-    cxx = os.environ.get("CXX", "c++")
     for cflags, lflags in sets:
         try:
             r = subprocess.run(
                 [cxx, "-fsyntax-only", "-xc++", "-"] + cflags,
-                input=b"int main(){return 0;}",
+                input=_SMOKE_SRC,
                 capture_output=True,
                 timeout=10,
             )
@@ -100,8 +145,13 @@ def compile_cached(tag: str, main_source: str, hashed: list, log=None) -> str:
     written to a private temporary name and renamed into place, so two runs starting
     at once (parallel lanes) never load a half-written file.
     """
-    cxx = os.environ.get("CXX", "c++")
-    cflags, lflags = _openmp_flags()
+    cxx = find_compiler()
+    if not cxx:
+        raise BackendError(
+            f"{tag} CPU compile: no working C++ compiler "
+            "(tried CXX, c++, g++, clang++; need a driver that can #include <algorithm>)"
+        )
+    cflags, lflags = _openmp_flags(cxx)
     base = ["-shared", "-fPIC", "-O3", "-std=c++17", "-ffp-contract=off",
             "-I" + os.path.dirname(os.path.abspath(main_source))]
     h = hashlib.sha256()

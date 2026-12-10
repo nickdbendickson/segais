@@ -2,15 +2,15 @@
 the core keep every input and write their rasters, NIT build cache."""
 import json
 import os
-import shutil
 
 import numpy as np
 import pytest
 
 from segais.cli import main
+from segais.kernel.cpu_backend import find_compiler
 
 HDR = "ncols {nx}\nnrows {ny}\nxllcorner 0\nyllcorner 0\ncellsize 10\nNODATA_value -9999\n"
-HAVE_CXX = any(shutil.which(c) for c in ("c++", "g++", "clang++"))
+HAVE_CXX = find_compiler() is not None
 
 
 def _asc(path, a):
@@ -115,6 +115,19 @@ def test_nit_cpu_library_is_cached_per_source(tmp_path, monkeypatch):
     assert cpu_backend.compile_cached("nit", str(nit_backend.SRC),
                                       [str(nit_backend.SRC)]) == out
     assert not [p for p in os.listdir(tmp_path / "segais") if p.endswith(".tmp")]
+
+
+def test_find_compiler_skips_headerless_cxx():
+    """PATH presence of `c++` is not enough; the probe must compile with the stdlib."""
+    import shutil
+
+    from segais.kernel.cpu_backend import _cxx_smoke
+
+    cxx = find_compiler()
+    assert cxx is not None and os.path.isfile(cxx) and _cxx_smoke(cxx)
+    path_cpp = shutil.which("c++")
+    if path_cpp and not _cxx_smoke(path_cpp):
+        assert os.path.realpath(cxx) != os.path.realpath(path_cpp)
 
 
 @pytest.mark.parametrize("solver", ["nit", "acc"])
