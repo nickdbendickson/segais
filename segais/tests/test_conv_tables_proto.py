@@ -35,7 +35,6 @@ def test_lookup_exact_at_stored_levels():
     faces = _faces()
     tbl = build_face_tables(faces, n_levels=32)
     levels = tbl["levels"]
-    ar = np.arange(faces.shape[0])
     for k in (0, 1, 7, 15, levels.shape[1] - 1):
         z = levels[:, k].copy()
         Sh, Sh53, Nw = lookup(tbl, z)

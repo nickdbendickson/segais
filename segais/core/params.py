@@ -3,6 +3,8 @@
 Every constant the step uses lives here. The C++ build receives them through
 `Config` (see cpu.py), so the two builds can never disagree on a value.
 """
+import math
+import warnings
 from dataclasses import dataclass
 
 G = 9.81            # gravity (m/s^2)
@@ -53,6 +55,21 @@ SOLVERS: dict[str, Solver] = {
     "coh": Solver("coh", THETA_ADAPTIVE, RAMP_DEPTH,
                   "adaptive theta + upwind convection, depth ramp (experimental)", experimental=True),
 }
+
+
+def resolve_cfl(cfl) -> float:
+    """The Courant number a run uses, for every solver (ACC, COC, COA, COH and NIT).
+
+    It must be a positive number; above CFL_MAX it is lowered to CFL_MAX with a warning.
+    """
+    c = float(cfl)
+    if not math.isfinite(c) or c <= 0.0:
+        raise ValueError(f"cfl must be > 0, got {cfl}")
+    if c > CFL_MAX:
+        warnings.warn(f"cfl {c:g} is above the stability limit {CFL_MAX:g}; using {CFL_MAX:g}",
+                      stacklevel=2)
+        return CFL_MAX
+    return c
 
 
 def get_solver(name: str) -> Solver:

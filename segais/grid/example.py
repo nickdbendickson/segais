@@ -57,7 +57,6 @@ def build(folder, culvert: bool = True, inflow: float = 0.15, sim_time: float = 
     _asc(d / "fine.asc", zf, DXF)
     _asc(d / "coarse.asc", zc, DXF * R)
     ymid = (ny - (ny // 2 - 1)) * DXF                # y of the channel centre line
-    xmax = nx * DXF
     _lines(d / "culverts.geojson", [({"name": "road culvert"}, [[68.0, ymid], [80.0, ymid]])])
     _lines(d / "streams.geojson", [({"name": "main channel"}, [[1.0, ymid], [66.0, ymid]])])
     _lines(d / "roads.geojson", [({"name": "road"}, [[74.0, 0.0], [74.0, ny * DXF]])])

@@ -24,6 +24,10 @@ python -m pytest -q
 
 ## Interfaces
 
+Deck files are checked on load: an ASCII grid whose header disagrees with its data, a `.bdy`
+series with no points, too few points or times that go backwards, and a `dirroot` / `resroot`
+that leaves the deck's folder are refused. `segais run --out-dir DIR` writes elsewhere.
+
 - **Compatibility**: strict `.par` deck subset (`.asc` grids, `.bci` / `.bdy` inflows and FREE edges)
 - **Primary**: TOML deck + CLI overrides (carries DEM, Manning grid, start depth, inflows and FREE edges to every solver)
 - **Later**: NetCDF/Zarr run bundles
@@ -31,7 +35,10 @@ python -m pytest -q
 ## Units
 
 Segais computes in SI: the DEM's cell size and heights, depths and every length in a deck are
-metres, flows are m3/s. It does not reproject or convert units. Two checks stop a grid in the
+metres. A point source (a `.bdy` value) is a flow per unit width, in m2/s: a source cell
+receives `q * dt * cell_size` m3 per step, so a hydrograph in m3/s must be divided by the cell
+size first. Before its first time a series holds its first value, and after its last time its
+last value. Segais does not reproject or convert units. Two checks stop a grid in the
 wrong units instead of running a wrong flood (a 10 ft cell read as 10 m):
 
 - **The `.prj` beside each grid** (`dem.prj` or `dem.asc.prj`, in WKT1, ESRI, WKT2 or the old
