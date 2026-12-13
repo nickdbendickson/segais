@@ -69,6 +69,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
         wall_nodata, free_edge_outflow,
     )
     from .asc import write_asc as _write_asc, NODATA
+    from .core.params import resolve_cfl
 
     auto_rec = None
     sin_rec = None
@@ -166,7 +167,7 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     dt_max = float(dt if dt is not None else deck.initial_tstep)
     if not dt_max > 0.0:
         raise ValueError(f"initial_tstep must be positive (got {dt_max})")
-    cfl = float(deck.cfl if deck.cfl > 0.0 else 0.7)
+    cfl = resolve_cfl(deck.cfl)
     last_dt = dt_max
     min_dt = dt_max
     from .kernel.engine_nit_ref import storage_rate
@@ -405,6 +406,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--roughness", type=float)
     run.add_argument("--arrival-depth", type=float)
     run.add_argument("--saveint", type=float)
+    run.add_argument("--out-dir",
+                     help="write the results here instead of the deck's dirroot (the only way "
+                          "to write outside the deck's folder: a deck file cannot)")
 
     cond = sub.add_parser("condition",
                           help="condition a deck's fine DEM for the sub-grid tables")
@@ -433,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
             deck = _apply_deck_overrides(load_par(deck_path), overrides)
         if args.theta is not None:
             deck.theta = float(args.theta)
-        out_dir = deck_path.parent / deck.dirroot
+        out_dir = Path(args.out_dir) if args.out_dir else deck_path.parent / deck.dirroot
 
         if args.no_auto_crests:
             deck.auto_crests = False

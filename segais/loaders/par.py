@@ -3,14 +3,13 @@
 Only keywords the solvers actually use are accepted.
 Anything else raises immediately so a deck cannot silently drop physics.
 """
-import os
 import warnings
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ..deck import Deck, Series
+from ..deck import Deck, Series, check_output_names, parse_flag
 from ..units_check import check_dem_units
 
 
@@ -136,24 +135,62 @@ def _read_par(path: str | Path) -> dict[str, Any]:
     return par
 
 
+_ASC_KEYS = {"ncols", "nrows", "xllcorner", "yllcorner", "xllcenter", "yllcenter",
+             "cellsize", "nodata_value"}
+
+
 def _read_asc(path: str | Path) -> tuple[np.ndarray, float, float, float, float]:
-    """Minimal ASCII grid reader (ncols/nrows/xllcorner/yllcorner/cellsize/NODATA)."""
+    """ESRI ASCII grid reader. Returns (data, xllcorner, yllcorner, cellsize, nodata).
+
+    The header is the leading lines that start with a keyword. ncols, nrows, cellsize and
+    one of xllcorner / xllcenter and of yllcorner / yllcenter are required; NODATA_value
+    defaults to -9999. A centre coordinate is moved half a cell to the corner. The data
+    must have exactly nrows rows of ncols values.
+    """
     with open(path) as f:
-        header = {}
-        for _ in range(6):
-            k, v = f.readline().split()
-            header[k.lower()] = float(v) if "." in v or "e" in v.lower() else int(v)
-        data = np.loadtxt(f)
-    ny, nx = int(header["nrows"]), int(header["ncols"])
+        lines = f.readlines()
+    header: dict[str, float] = {}
+    first_data = 0
+    for first_data, line in enumerate(lines):
+        parts = line.split()
+        if not parts:
+            continue
+        key = parts[0].lower()
+        if not key[0].isalpha() or key in ("nan", "inf"):
+            break
+        if key not in _ASC_KEYS:
+            raise ValueError(f"{path}: unknown grid header keyword '{parts[0]}'")
+        if len(parts) != 2:
+            raise ValueError(f"{path}: grid header line '{line.strip()}' is not 'keyword value'")
+        try:
+            header[key] = float(parts[1])
+        except ValueError:
+            raise ValueError(f"{path}: grid header '{key}' is not a number: {parts[1]!r}") from None
+    else:
+        first_data = len(lines)
+    for need in ("ncols", "nrows", "cellsize"):
+        if need not in header:
+            raise ValueError(f"{path}: grid header has no '{need}'")
+    for axis in ("x", "y"):
+        if f"{axis}llcorner" not in header and f"{axis}llcenter" not in header:
+            raise ValueError(f"{path}: grid header has neither {axis}llcorner nor {axis}llcenter")
+    nx, ny = header["ncols"], header["nrows"]
+    if nx != int(nx) or ny != int(ny) or nx < 1 or ny < 1:
+        raise ValueError(f"{path}: ncols and nrows must be positive integers "
+                         f"(got {header['ncols']}, {header['nrows']})")
+    nx, ny = int(nx), int(ny)
+    dx = float(header["cellsize"])
+    if not dx > 0.0:
+        raise ValueError(f"{path}: cellsize must be positive (got {dx})")
+    data = np.loadtxt(lines[first_data:], ndmin=2)
     if data.shape != (ny, nx):
-        data = data.reshape(ny, nx)
-    return (
-        data.astype(np.float64),
-        float(header.get("xllcorner", header.get("xllcenter", 0))),
-        float(header.get("yllcorner", header.get("yllcenter", 0))),
-        float(header["cellsize"]),
-        float(header.get("nodata_value", -9999)),
-    )
+        raise ValueError(
+            f"{path}: the header says {ny} rows of {nx} values but the data holds "
+            f"{data.shape[0]} rows of {data.shape[1]}")
+    xll = header["xllcorner"] if "xllcorner" in header else header["xllcenter"] - dx / 2.0
+    yll = header["yllcorner"] if "yllcorner" in header else header["yllcenter"] - dx / 2.0
+    return (data.astype(np.float64), float(xll), float(yll), dx,
+            float(header.get("nodata_value", -9999)))
 
 
 def load_par(par_path: str | Path) -> Deck:
@@ -205,6 +242,9 @@ def load_par(par_path: str | Path) -> Deck:
             sources.append((j, i, series[name]))
 
     sim_time = float(par.get("sim_time", par.get("simtime", 0.0)))
+    dirroot = str(par.get("dirroot", "results"))
+    resroot = str(par.get("resroot", "run"))
+    check_output_names(dirroot, resroot)
     return Deck(
         z=z, n=n, dx=dx, xll=xll, yll=yll, nodata=nodata, valid=valid,
         z_units=z_units, xy_units=xy_units,
@@ -216,10 +256,10 @@ def load_par(par_path: str | Path) -> Deck:
         massint=float(par.get("massint", 0.0)),
         saveint=float(par.get("saveint", sim_time + 10.0)),
         arr_depth=float(par.get("inittm_depth", 0.0)),
-        physicalinflow=bool(par.get("physicalinflow", False)),
-        fric2d="1dfriction" not in par,
-        dirroot=str(par.get("dirroot", "results")),
-        resroot=str(par.get("resroot", "run")),
+        physicalinflow=parse_flag(par.get("physicalinflow", False), "physicalinflow"),
+        fric2d=not parse_flag(par.get("1dfriction", False), "1dfriction"),
+        dirroot=dirroot,
+        resroot=resroot,
         h0=h0,
     )
 
@@ -260,6 +300,10 @@ def _read_bdy(path: Path) -> dict[str, Series]:
     """.bdy time series.
 
     Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs.
+
+    Each series needs at least one pair, exactly the n pairs it declares, finite numbers and
+    times that never go backwards. Between its first and last time the flow is interpolated
+    linearly; before the first and after the last time it holds the first and last value.
     """
     series: dict[str, Series] = {}
     with open(path) as f:
@@ -274,16 +318,38 @@ def _read_bdy(path: Path) -> dict[str, Series]:
         i += 1
         if not p:
             continue
-        n = int(float(p[0]))
+        try:
+            nf = float(p[0])
+        except ValueError:
+            raise ValueError(f"{path}: series '{name}': '{lines[i - 1]}' is not "
+                             "'<n> <units>'") from None
+        if nf != int(nf) or nf < 1:
+            raise ValueError(f"{path}: series '{name}' declares {p[0]} points; it needs at "
+                             "least one")
+        n = int(nf)
         unit = p[1].lower() if len(p) > 1 else "seconds"
         scale = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}.get(unit, 1.0)
         ts, vs = [], []
-        for _ in range(n):
+        for k in range(n):
             if i >= len(lines):
-                break
-            v, t = lines[i].split()[:2]
-            vs.append(float(v))
-            ts.append(float(t) * scale)
+                raise ValueError(f"{path}: series '{name}' declares {n} points but the file "
+                                 f"ends after {k}")
+            cols = lines[i].split()
+            if len(cols) < 2:
+                raise ValueError(f"{path}: series '{name}' point {k + 1} ('{lines[i]}') is "
+                                 "not '<value> <time>'")
+            try:
+                v, t = float(cols[0]), float(cols[1]) * scale
+            except ValueError:
+                raise ValueError(f"{path}: series '{name}' point {k + 1} ('{lines[i]}') is "
+                                 "not numeric") from None
+            if not (np.isfinite(v) and np.isfinite(t)):
+                raise ValueError(f"{path}: series '{name}' point {k + 1} is not finite")
+            if ts and t < ts[-1]:
+                raise ValueError(f"{path}: series '{name}' time goes backwards at point "
+                                 f"{k + 1} ({t:g} s after {ts[-1]:g} s)")
+            vs.append(v)
+            ts.append(t)
             i += 1
         series[name] = Series(np.asarray(ts, float), np.asarray(vs, float))
     return series

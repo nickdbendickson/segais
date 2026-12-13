@@ -152,9 +152,7 @@ def simulate(deck, solver, backend="auto", theta=None, threads=None, log=None,
     dt_max = float(deck.initial_tstep)
     if dt_max <= 0:
         raise ValueError("initial_tstep must be > 0")
-    alpha = min(float(deck.cfl), P.CFL_MAX)
-    if alpha <= 0:
-        raise ValueError("cfl must be > 0")
+    alpha = P.resolve_cfl(deck.cfl)
     saveint = float(deck.saveint or 0.0)
     do_save = on_save is not None and 0.0 < saveint <= sim_time
     k_save = 1

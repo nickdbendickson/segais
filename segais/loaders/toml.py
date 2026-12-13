@@ -9,7 +9,7 @@ try:
 except ImportError:  # Python < 3.11
     import tomli as tomllib  # type: ignore
 
-from ..deck import Deck, Series
+from ..deck import Deck, Series, check_output_names, parse_flag
 from ..units_check import check_dem_units
 from .par import _read_asc, _read_bci, _read_bdy, resolve_units
 
@@ -65,6 +65,9 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     time = cfg.get("time", {})
     out = cfg.get("output", {})
     sim_time = float(time.get("sim_time", 0.0))
+    dirroot = str(out.get("dirroot", "results"))
+    resroot = str(out.get("resroot", "run"))
+    check_output_names(dirroot, resroot)
 
     # NIT subgrid (optional)
     z_fine = None
@@ -100,14 +103,14 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         massint=float(time.get("massint", 0.0)),
         saveint=float(out.get("saveint", sim_time + 10.0)),
         arr_depth=float(domain.get("arrival_depth", 0.0)),
-        physicalinflow=bool(src.get("physicalinflow", False)),
-        fric2d=not bool(domain.get("friction_1d", False)),
-        dirroot=str(out.get("dirroot", "results")),
-        resroot=str(out.get("resroot", "run")),
+        physicalinflow=parse_flag(src.get("physicalinflow", False), "physicalinflow"),
+        fric2d=not parse_flag(domain.get("friction_1d", False), "friction_1d"),
+        dirroot=dirroot,
+        resroot=resroot,
         h0=h0,
-        auto_crests=bool(domain.get("auto_crests", True)),
+        auto_crests=parse_flag(domain.get("auto_crests", True), "auto_crests"),
         crest_min_height=float(domain.get("crest_min_height", 0.15)),
-        sinuosity=bool(domain.get("sinuosity", True)),
+        sinuosity=parse_flag(domain.get("sinuosity", True), "sinuosity"),
         sinuosity_exponent=float(domain.get("sinuosity_exponent", 1.5)),
         channel_area=float(domain.get("channel_area", 1.0e6)),
         froude_max=float(domain.get("froude_max", 0.0)),

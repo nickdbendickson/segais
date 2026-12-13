@@ -5,9 +5,52 @@ from typing import Any
 import numpy as np
 
 
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+def parse_flag(value: Any, name: str) -> bool:
+    """A deck switch as a bool. A bare keyword (True) is on; 0 / false / no / off are off.
+
+    bool("0") is True in Python, so a `physicalinflow 0` line used to switch the option on.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in _TRUE:
+            return True
+        if v in _FALSE:
+            return False
+    raise ValueError(f"{name}: expected a switch (1/0, true/false, yes/no, on/off), got {value!r}")
+
+
+def check_output_names(dirroot: str, resroot: str) -> None:
+    """Refuse a deck that would write outside its own folder.
+
+    resroot is a file-name prefix: no path separators, not '.' or '..'. dirroot is a folder
+    relative to the deck's folder: not absolute, no '..' part. To write elsewhere, pass
+    `segais run --out-dir` on the command line (a deck file cannot redirect its own output).
+    """
+    for label, value in (("dirroot", dirroot), ("resroot", resroot)):
+        if not value or "\x00" in value:
+            raise ValueError(f"{label} must not be empty")
+    if "/" in resroot or "\\" in resroot or resroot in (".", ".."):
+        raise ValueError(f"resroot {resroot!r} must be a plain file-name prefix, not a path")
+    norm = dirroot.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if (norm.startswith("/") or (len(norm) > 1 and norm[1] == ":") or ".." in parts):
+        raise ValueError(
+            f"dirroot {dirroot!r} must be a folder inside the deck's folder (no absolute path, "
+            "no '..'); use `segais run --out-dir` to write elsewhere")
+
+
 @dataclass
 class Series:
-    """Time series for a point source (m2/s per unit width)."""
+    """Time series for a point source: flow per unit width, m2/s (not m3/s). A cell receives
+    q * dt * dx of volume per step. Held at the first/last value outside its times."""
     times: np.ndarray
     values: np.ndarray
 
