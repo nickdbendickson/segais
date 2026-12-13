@@ -1,6 +1,5 @@
 """segais.core.run_deck: deck files in, rasters and stats.json out."""
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest

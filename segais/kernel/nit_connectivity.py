@@ -24,8 +24,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from .nit_tables import face_wetted_area
-
 
 FACE_RULES = ("subedge", "sill", "slope")
 
