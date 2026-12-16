@@ -149,6 +149,9 @@ def test_single_row_and_single_column_grids_still_load(tmp_path):
     ("in\n2 seconds\n1.0 0\n2.0\n", "not '<value> <time>'"),
     ("in\n2 seconds\n1.0 0\nnan 10\n", "not finite"),
     ("in\nmany seconds\n1.0 0\n", "not '<n> <units>'"),
+    ("in\ninf seconds\n1.0 0\n", "at least one"),
+    ("in\nnan seconds\n1.0 0\n", "at least one"),
+    ("in\n1.5 seconds\n1.0 0\n", "at least one"),
 ])
 def test_bad_hydrograph_is_refused(tmp_path, body, msg):
     (tmp_path / "x.bdy").write_text("comment\n" + body)
@@ -199,7 +202,10 @@ def test_ordinary_output_names_pass(dirroot, resroot):
 @pytest.mark.parametrize("dirroot,resroot", [
     ("/tmp/x", "run"), ("C:/x", "run"), ("C:\\x", "run"), ("..", "run"), ("a/../../b", "run"),
     ("results", "../escape"), ("results", "a/b"), ("results", "a\\b"), ("results", ".."),
-    ("results", ""), ("", "run"), ("out/../out2", "x")])
+    ("results", ""), ("", "run"), ("out/../out2", "x"),
+    ("results", "C:out"), ("results", "run name"), ("results", "..."), ("results", "a:b"),
+    ("C:out", "run"), ("a/.. /b", "run"), ("a/.. ./b", "run"), ("..", "run"), (". .", "run"),
+    ("//server/share", "run")])
 def test_escaping_output_names_are_refused(dirroot, resroot):
     with pytest.raises(ValueError):
         check_output_names(dirroot, resroot)

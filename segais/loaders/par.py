@@ -323,7 +323,7 @@ def _read_bdy(path: Path) -> dict[str, Series]:
         except ValueError:
             raise ValueError(f"{path}: series '{name}': '{lines[i - 1]}' is not "
                              "'<n> <units>'") from None
-        if nf != int(nf) or nf < 1:
+        if not np.isfinite(nf) or nf != int(nf) or nf < 1:
             raise ValueError(f"{path}: series '{name}' declares {p[0]} points; it needs at "
                              "least one")
         n = int(nf)
