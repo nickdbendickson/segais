@@ -1,10 +1,12 @@
 """Unified deck object consumed by the Segais solvers."""
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
 
+_RESROOT = re.compile(r"[A-Za-z0-9._-]+")
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
@@ -30,18 +32,21 @@ def parse_flag(value: Any, name: str) -> bool:
 def check_output_names(dirroot: str, resroot: str) -> None:
     """Refuse a deck that would write outside its own folder.
 
-    resroot is a file-name prefix: no path separators, not '.' or '..'. dirroot is a folder
-    relative to the deck's folder: not absolute, no '..' part. To write elsewhere, pass
+    resroot is a file-name prefix of letters, digits, '.', '_' and '-' (no separators, no drive
+    colon, not only dots). dirroot is a folder relative to the deck's folder: not absolute, no
+    ':' (a drive or stream), and no component made only of dots and spaces, because Windows
+    drops trailing dots and spaces, so ".. " means "..". To write elsewhere, pass
     `segais run --out-dir` on the command line (a deck file cannot redirect its own output).
     """
     for label, value in (("dirroot", dirroot), ("resroot", resroot)):
         if not value or "\x00" in value:
             raise ValueError(f"{label} must not be empty")
-    if "/" in resroot or "\\" in resroot or resroot in (".", ".."):
-        raise ValueError(f"resroot {resroot!r} must be a plain file-name prefix, not a path")
+    if not _RESROOT.fullmatch(resroot) or not resroot.strip("."):
+        raise ValueError(f"resroot {resroot!r} must be a plain file-name prefix (letters, "
+                         "digits, '.', '_', '-'), not a path")
     norm = dirroot.replace("\\", "/")
     parts = [p for p in norm.split("/") if p not in ("", ".")]
-    if (norm.startswith("/") or (len(norm) > 1 and norm[1] == ":") or ".." in parts):
+    if (norm.startswith("/") or ":" in norm or any(not p.strip(". ") for p in parts)):
         raise ValueError(
             f"dirroot {dirroot!r} must be a folder inside the deck's folder (no absolute path, "
             "no '..'); use `segais run --out-dir` to write elsewhere")
