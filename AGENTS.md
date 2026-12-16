@@ -14,7 +14,7 @@ Segais, experimental flood solvers. The local-inertial core in `segais/core/` is
 
 ## Branches and pull requests
 
-- Never commit to `main` or push to it. Every change lands through a pull request that Nick reviews. Don't merge pull requests yourself.
+- Never commit to `main` or push to it. Every change lands through a pull request that PierreD reviews. Don't merge pull requests yourself.
 - The folder you are working in picks your branch prefix:
   - `C:\Workspaces\agents\claude\...` uses `claude/<task>`
   - `C:\Workspaces\agents\grok-bot\...` uses `grok-bot/<task>`
