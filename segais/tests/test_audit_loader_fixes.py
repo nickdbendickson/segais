@@ -51,3 +51,69 @@ def test_nit_auto_backend_falls_back_when_the_kernel_will_not_build(tmp_path, mo
     # an explicit --backend cpu still fails loudly
     with pytest.raises(cpu_backend.BackendError, match="no working C\\+\\+ compiler"):
         main(["run", str(par), "--solver", "nit", "--backend", "cpu"])
+
+
+# --- #41: every .bci line is either understood or refused ---------------------------------
+
+def _bci_par(tmp_path, bci, bdy="comment\ninflow\n2 seconds\n4.0 0\n4.0 10\n"):
+    """A 2 x 2 DEM at 30 m (edges run 0 to 60 m) with the given .bci / .bdy."""
+    _asc(tmp_path / "dem.asc", np.zeros((2, 2)), dx=30.0)
+    (tmp_path / "in.bci").write_text(bci)
+    (tmp_path / "in.bdy").write_text(bdy)
+    (tmp_path / "run.par").write_text(
+        "demfile dem.asc\nz_units m\nxy_units m\nbcifile in.bci\nbdyfile in.bdy\n"
+        "sim_time 10\ninitial_tstep 1\n")
+    return tmp_path / "run.par"
+
+
+@pytest.mark.parametrize("line,msg", [
+    ("E 0 60 QVAR inflow\n", "edge boundary 'QVAR' is not supported"),
+    ("N 0 60 QFIX 2.0\n", "edge boundary 'QFIX' is not supported"),
+    ("N 0 60 HFIX 310.2\n", "edge boundary 'HFIX' is not supported"),
+    ("P 15 45 HFIX 3.0\n", "point boundary 'HFIX' is not supported"),
+    ("P 15 45 HVAR stage\n", "point boundary 'HVAR' is not supported"),
+    ("P 15 45 QVAR\n", "a point source needs"),
+    ("E 0 60 FREE 0.001\n", "FREE takes no value"),
+    ("N 0 30 FREE\n", "whole edges only"),           # half the north edge
+    ("W 30 60 FREE\n", "whole edges only"),          # half the west edge
+    ("P abc 45 QVAR inflow\n", "'abc' is not a number"),
+    ("boundary stuff here now\n", "unrecognised boundary line"),
+    ("E\n", "an edge line needs"),
+])
+def test_unsupported_or_malformed_bci_line_is_refused(tmp_path, line, msg):
+    """These lines used to be dropped without a word, so the deck ran with no inflow or a
+    closed edge (the module docstring promises 'anything else raises')."""
+    from segais.loaders import load_par
+    with pytest.raises(ValueError, match=msg) as e:
+        load_par(_bci_par(tmp_path, "P 15 45 QVAR inflow\n" + line))
+    assert "in.bci line 2" in str(e.value)
+
+
+def test_supported_bci_forms_load(tmp_path):
+    """QVAR, QFIX (a fixed flow, m2/s like a .bdy value), FREE with or without a span that
+    covers the edge, CLOSED (the default) and the plain `x y name` form."""
+    from segais.loaders import load_par
+    d = load_par(_bci_par(tmp_path,
+                          "# comment\nP 15 45 QVAR inflow\nP 45 15 QFIX 2.5\n"
+                          "E 0 60 FREE\nw free\nN 0 60 CLOSED\n15 15 inflow\n"))
+    assert d.free == {"E", "W"}
+    assert [(j, i) for j, i, _ in d.sources] == [(0, 0), (1, 1), (1, 0)]
+    fixed = d.sources[1][2]
+    assert fixed.times.tolist() == [0.0] and fixed.values.tolist() == [2.5]
+    # a fixed source is held at its value for all time (np.interp on one point)
+    assert float(np.interp(1e6, fixed.times, fixed.values)) == 2.5
+    assert d.sources[0][2] is d.sources[2][2]       # both QVAR lines share the .bdy series
+
+
+def test_qfix_source_adds_water_in_a_run(tmp_path):
+    """A QFIX line is a real inflow: q * dt * dx per step, as for a QVAR series."""
+    z = np.zeros((3, 3))
+    _asc(tmp_path / "dem.asc", z)
+    (tmp_path / "in.bci").write_text("P 15 15 QFIX 0.2\n")
+    (tmp_path / "run.par").write_text(
+        "demfile dem.asc\nz_units m\nxy_units m\nbcifile in.bci\nfpfric 0.05\n"
+        "sim_time 10\ninitial_tstep 1\ndirroot out\nresroot run\n")
+    assert main(["run", str(tmp_path / "run.par"), "--solver", "nit", "--backend", "numpy"]) == 0
+    st = json.loads((tmp_path / "out" / "run.stats.json").read_text())
+    assert st["vol_in_m3"] == pytest.approx(0.2 * 10.0 * 10.0)   # q * sim_time * dx
+    assert abs(st["mass_error_m3"]) < 1e-9

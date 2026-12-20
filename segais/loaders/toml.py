@@ -11,7 +11,7 @@ except ImportError:  # Python < 3.11
 
 from ..deck import Deck, Series, check_output_names, parse_flag
 from ..units_check import check_dem_units
-from .par import _read_asc, _read_bci, _read_bdy, resolve_units
+from .par import _place_sources, _read_asc, _read_bci, _read_bdy, resolve_units
 
 
 def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck:
@@ -50,17 +50,9 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     free: set[str] = set()
     src = cfg.get("sources", {})
     if "bci" in src:
-        free, pts = _read_bci(wd / src["bci"])
+        free, pts = _read_bci(wd / src["bci"], (xll, yll, xll + nx * dx, yll + ny * dx, dx))
         series = _read_bdy(wd / src["bdy"]) if "bdy" in src else {}
-        ytop = yll + ny * dx
-        for x, y, name in pts:
-            i = int(np.floor((x - xll) / dx))
-            j = int(np.floor((ytop - y) / dx))
-            if not (0 <= i < nx and 0 <= j < ny):
-                raise ValueError(f"source {name} outside DEM")
-            if name not in series:
-                raise ValueError(f"no series '{name}' in .bdy")
-            sources.append((j, i, series[name]))
+        sources = _place_sources(pts, series, xll, yll, dx, ny, nx)
 
     time = cfg.get("time", {})
     out = cfg.get("output", {})
