@@ -11,7 +11,8 @@ except ImportError:  # Python < 3.11
 
 from ..deck import Deck, Series, check_output_names, parse_flag
 from ..units_check import check_dem_units
-from .par import _place_sources, _read_asc, _read_bci, _read_bdy, resolve_units
+from .par import (_place_sources, _read_asc, _read_aux_asc, _read_bci, _read_bdy,
+                  resolve_units)
 
 
 def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck:
@@ -35,14 +36,15 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     n = np.full((ny, nx), n_def, dtype=np.float64)
     if "roughness_file" in domain:
         check_dem_units(wd / domain["roughness_file"], heights=False, what="roughness grid")
-        n_arr, *_rest, n_nodata = _read_asc(wd / domain["roughness_file"])
+        n_arr, n_nodata = _read_aux_asc(wd / domain["roughness_file"], "roughness grid",
+                                        xll, yll, dx, dem)
         good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
         n = np.where(good, n_arr, n)
 
     h0 = None
     if "start" in domain:
         check_dem_units(wd / domain["start"], what="start grid")
-        h_arr, *_rest, h_nodata = _read_asc(wd / domain["start"])
+        h_arr, h_nodata = _read_aux_asc(wd / domain["start"], "start grid", xll, yll, dx, dem)
         good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
         h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
 
@@ -68,11 +70,16 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
     nodata_fine = -9999.0
     if "dem_fine" in domain:
         check_dem_units(wd / domain["dem_fine"], what="fine DEM")
-        z_fine, *_rest, nodata_fine = _read_asc(wd / domain["dem_fine"])
+        z_fine, nodata_fine = _read_aux_asc(wd / domain["dem_fine"], "fine DEM", xll, yll, dx,
+                                            dem, r=r)
         if z_fine.shape != (ny * r, nx * r):
             raise ValueError(
                 f"dem_fine is {z_fine.shape}; with r={r} it must be {(ny * r, nx * r)}")
         dx_fine = float(domain.get("dx_fine", dx / max(r, 1)))
+        if abs(dx_fine - dx / max(r, 1)) > 1e-3 * dx_fine:
+            raise ValueError(f"dx_fine = {dx_fine:g} but the DEM's cellsize {dx:g} at r={r} "
+                             f"makes the fine cell {dx / max(r, 1):g} m (the fine DEM's own "
+                             "cellsize); drop dx_fine or fix r")
 
     crest_x = crest_y = None
     if "face_crests" in domain:

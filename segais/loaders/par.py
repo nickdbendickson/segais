@@ -193,6 +193,36 @@ def _read_asc(path: str | Path) -> tuple[np.ndarray, float, float, float, float]
             float(header.get("nodata_value", -9999)))
 
 
+def _read_aux_asc(path: str | Path, what: str, xll: float, yll: float, dx: float,
+                  dem: str | Path, r: int = 1) -> tuple[np.ndarray, float]:
+    """Read an auxiliary grid (roughness, start depth, fine DEM) and refuse one that is not
+    registered to the DEM: it must share the DEM's lower-left corner and have cellsize
+    dx / r, each within a thousandth of its own cell. Returns (data, nodata).
+
+    A same-shape grid clipped from a different origin, or at another resolution, used to
+    load with only its array kept, so Manning values, start depths or sub-grid terrain
+    landed in the wrong cells and nothing downstream could tell (the outputs carry the
+    DEM's georeference).
+    """
+    arr, axll, ayll, adx, nodata = _read_asc(path)
+    want = dx / max(int(r), 1)
+    tol = 1e-3 * want
+    problems = []
+    if abs(adx - want) > tol:
+        problems.append(f"cellsize {adx:g} (the DEM's is {dx:g}"
+                        + (f", so {want:g} at r={r}" if r > 1 else "") + ")")
+    if abs(axll - xll) > tol:
+        problems.append(f"xllcorner {axll:g} (the DEM's is {xll:g})")
+    if abs(ayll - yll) > tol:
+        problems.append(f"yllcorner {ayll:g} (the DEM's is {yll:g})")
+    if problems:
+        raise ValueError(
+            f"{path}: the {what} is not registered to the DEM {dem}: " + "; ".join(problems)
+            + ". Its values would land in the wrong cells; clip or resample it to the DEM's "
+            "grid (same origin" + (f", cellsize {want:g}" if r > 1 else " and cellsize") + ").")
+    return arr, nodata
+
+
 def load_par(par_path: str | Path) -> Deck:
     par_path = Path(par_path)
     wd = par_path.parent
@@ -212,7 +242,7 @@ def load_par(par_path: str | Path) -> Deck:
     nfile = par.get("manningfile") or par.get("nfile")
     if nfile:
         check_dem_units(wd / nfile, heights=False, what="roughness grid")
-        n_arr, *_rest, n_nodata = _read_asc(wd / nfile)
+        n_arr, n_nodata = _read_aux_asc(wd / nfile, "roughness grid", xll, yll, dx, dem)
         good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
         n = np.where(good, n_arr, n)
 
@@ -220,7 +250,7 @@ def load_par(par_path: str | Path) -> Deck:
     start = par.get("startfile") or par.get("start")
     if start:
         check_dem_units(wd / start, what="start grid")
-        h_arr, *_rest, h_nodata = _read_asc(wd / start)
+        h_arr, h_nodata = _read_aux_asc(wd / start, "start grid", xll, yll, dx, dem)
         good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
         h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
 

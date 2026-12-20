@@ -148,3 +148,64 @@ def test_bdy_without_a_unit_word_is_seconds(tmp_path):
     from segais.loaders.par import _read_bdy
     (tmp_path / "x.bdy").write_text("c\nin\n2\n1.0 0\n2.0 24\n")
     assert _read_bdy(tmp_path / "x.bdy")["in"].times.tolist() == [0.0, 24.0]
+
+
+# --- #43: auxiliary grids must be registered to the DEM -------------------------------------
+
+def _aux_toml(tmp_path, key, grid, extra=""):
+    _asc(tmp_path / "dem.asc", np.zeros((4, 4)), dx=10.0, xll=1000.0, yll=5000.0)
+    (tmp_path / "run.toml").write_text(
+        f'[domain]\ndem = "dem.asc"\nz_units = "m"\nxy_units = "m"\n{key} = "{grid}"\n'
+        + extra + "[time]\nsim_time = 10\n")
+    return tmp_path / "run.toml"
+
+
+@pytest.mark.parametrize("key,what,shape,dx,xll,yll,extra,bad", [
+    ("roughness_file", "roughness grid", (4, 4), 10.0, 1010.0, 5000.0, "", "xllcorner 1010"),
+    ("roughness_file", "roughness grid", (4, 4), 10.0, 1000.0, 4995.0, "", "yllcorner 4995"),
+    ("roughness_file", "roughness grid", (4, 4), 3.0, 1000.0, 5000.0, "", "cellsize 3"),
+    ("start", "start grid", (4, 4), 10.0, 1000.0, 5010.0, "", "yllcorner 5010"),
+    ("start", "start grid", (4, 4), 20.0, 1000.0, 5000.0, "", "cellsize 20"),
+    ("dem_fine", "fine DEM", (8, 8), 5.0, 1005.0, 5000.0, "r = 2\n", "xllcorner 1005"),
+    ("dem_fine", "fine DEM", (8, 8), 10.0, 1000.0, 5000.0, "r = 2\n", "cellsize 10"),
+])
+def test_misregistered_auxiliary_grid_is_refused(tmp_path, key, what, shape, dx, xll, yll,
+                                                 extra, bad):
+    """Same shape as the DEM (or ny*r x nx*r), different origin or cell size: the loader
+    used to keep only the array, so the values landed in the wrong cells."""
+    from segais.loaders import load_toml
+    _asc(tmp_path / "g.asc", np.full(shape, 0.05), dx=dx, xll=xll, yll=yll)
+    with pytest.raises(ValueError, match=f"the {what} is not registered to the DEM") as e:
+        load_toml(_aux_toml(tmp_path, key, "g.asc", extra))
+    assert bad in str(e.value) and "g.asc" in str(e.value)
+
+
+def test_registered_auxiliary_grids_load(tmp_path):
+    """Matching georeference, including a rounding-level difference, still loads; the fine
+    DEM's cellsize is dx / r."""
+    from segais.loaders import load_toml
+    _asc(tmp_path / "n.asc", np.full((4, 4), 0.08), dx=10.0, xll=1000.0000001, yll=5000.0)
+    _asc(tmp_path / "f.asc", np.zeros((8, 8)), dx=5.0, xll=1000.0, yll=5000.0)
+    d = load_toml(_aux_toml(tmp_path, "roughness_file", "n.asc",
+                            'dem_fine = "f.asc"\nr = 2\n'))
+    assert np.all(d.n == 0.08) and d.z_fine.shape == (8, 8) and d.dx_fine == 5.0
+
+
+def test_dx_fine_must_match_the_fine_grid(tmp_path):
+    from segais.loaders import load_toml
+    _asc(tmp_path / "f.asc", np.zeros((8, 8)), dx=5.0, xll=1000.0, yll=5000.0)
+    with pytest.raises(ValueError, match="dx_fine = 2.5 but"):
+        load_toml(_aux_toml(tmp_path, "dem_fine", "f.asc", "r = 2\ndx_fine = 2.5\n"))
+
+
+def test_par_deck_refuses_a_misregistered_grid_too(tmp_path):
+    from segais.loaders import load_par
+    _asc(tmp_path / "dem.asc", np.zeros((4, 4)), dx=10.0)
+    _asc(tmp_path / "n.asc", np.full((4, 4), 0.08), dx=10.0, xll=10.0)      # one cell east
+    _asc(tmp_path / "h.asc", np.zeros((4, 4)), dx=10.0)
+    base = "demfile dem.asc\nz_units m\nxy_units m\nsim_time 10\n"
+    (tmp_path / "a.par").write_text(base + "manningfile n.asc\n")
+    (tmp_path / "b.par").write_text(base + "startfile h.asc\n")
+    with pytest.raises(ValueError, match="roughness grid is not registered.*xllcorner 10"):
+        load_par(tmp_path / "a.par")
+    assert load_par(tmp_path / "b.par").h0.shape == (4, 4)
