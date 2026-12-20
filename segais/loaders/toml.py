@@ -34,7 +34,10 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
 
     n_def = float(domain.get("roughness", 0.05))
     n = np.full((ny, nx), n_def, dtype=np.float64)
-    if "roughness_file" in domain:
+    # A --roughness override is the whole Manning field, as _apply_deck_overrides makes it
+    # for a .par deck, so the roughness grid is then not applied (it used to overwrite the
+    # override on every valid cell, which made the flag a silent no-op on these decks).
+    if "roughness_file" in domain and not (overrides and "roughness" in overrides):
         check_dem_units(wd / domain["roughness_file"], heights=False, what="roughness grid")
         n_arr, n_nodata = _read_aux_asc(wd / domain["roughness_file"], "roughness grid",
                                         xll, yll, dx, dem)

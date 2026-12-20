@@ -245,3 +245,26 @@ def test_lengthened_par_run_writes_no_snapshots(tmp_path):
     assert main(["run", str(par), "--solver", "nit", "--backend", "numpy",
                  "--sim-time", "40", "--saveint", "20"]) == 0
     assert sorted(p.name for p in out.glob("run-*.wd")) == ["run-0001.wd", "run-0002.wd"]
+
+
+# --- #45: --roughness wins over a roughness_file on TOML decks, as it does on .par ---------
+
+def test_roughness_override_replaces_a_toml_roughness_grid(tmp_path):
+    """The override only changed the default that the grid then overwrote, so a TOML
+    sensitivity run with --roughness 0.10 was identical to the baseline."""
+    from segais.cli import _apply_deck_overrides
+    from segais.loaders import load_par, load_toml
+    _asc(tmp_path / "dem.asc", np.zeros((4, 4)))
+    _asc(tmp_path / "n.asc", np.full((4, 4), 0.08))
+    (tmp_path / "run.toml").write_text(
+        '[domain]\ndem = "dem.asc"\nz_units = "m"\nxy_units = "m"\nroughness = 0.05\n'
+        'roughness_file = "n.asc"\n[time]\nsim_time = 10\n')
+    (tmp_path / "run.par").write_text(
+        "demfile dem.asc\nz_units m\nxy_units m\nfpfric 0.05\nmanningfile n.asc\nsim_time 10\n")
+    assert np.unique(load_toml(tmp_path / "run.toml").n).tolist() == [0.08]      # baseline
+    toml_n = load_toml(tmp_path / "run.toml", {"roughness": 0.10}).n
+    par_n = _apply_deck_overrides(load_par(tmp_path / "run.par"), {"roughness": 0.10}).n
+    assert np.unique(toml_n).tolist() == [0.10]
+    np.testing.assert_array_equal(toml_n, par_n)
+    # other overrides leave the grid alone
+    assert np.unique(load_toml(tmp_path / "run.toml", {"sim_time": 20.0}).n).tolist() == [0.08]

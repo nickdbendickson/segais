@@ -419,7 +419,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--sim-time", type=float)
     run.add_argument("--cfl", type=float)
     run.add_argument("--initial-tstep", type=float)
-    run.add_argument("--roughness", type=float)
+    run.add_argument("--roughness", type=float,
+                     help="uniform Manning n for every cell; replaces the deck's roughness "
+                          "value and its roughness grid (.par and .toml alike)")
     run.add_argument("--arrival-depth", type=float)
     run.add_argument("--saveint", type=float)
     run.add_argument("--out-dir",
