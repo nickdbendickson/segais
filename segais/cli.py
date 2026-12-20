@@ -52,13 +52,15 @@ def _write_stats(directory: Path, resroot: str, stats: dict) -> None:
 
 def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str = "auto",
                  out_dir: Path | None = None, face_rule: str = "slope",
-                 friction: str = "compound"):
+                 friction: str = "compound", log=None):
     """NIT reference path. Uses fine DEM + r when present; otherwise r=1.
 
     path=True selects the 4-connected flood-fill face depths (NumPy only; same result as the
     "subedge" rule, kept as a cross-check). face_rule "slope" (default), "subedge" (the rule
     before 2026-12-04) or "sill" (the rule before 2026-12-03), friction "compound" (default) or "mean": see engine_nit_ref.
-    backend "auto" or "cpu" uses the compiled OpenMP kernel.
+    backend "cpu" uses the compiled OpenMP kernel; "auto" uses it when it builds and
+    otherwise runs on NumPy (the kernel is built before the time loop, so a missing C++
+    compiler falls back cleanly). log(message) is told when a fallback happens.
     Point sources come from the deck (.bci / .bdy). The step is
     cfl * dx / max(sqrt(gh), face speed), held to the next hydrograph time.
     Writes <resroot>.max (depth) and <resroot>.maxVc (faster-face speed).
@@ -151,12 +153,18 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
     cpu_note = None
     if use_cpu:
         try:
-            from .kernel.nit_backend import nit_step_cpu, nit_speed_cpu, nit_track_cpu
+            from .kernel.nit_backend import nit_step_cpu, nit_speed_cpu, nit_track_cpu, prepare
+            # The import alone never compiles; build (or load the cached library) here so
+            # that "no C++ compiler" is caught by this guard and not raised from the first
+            # speeds() call below, which sits outside both guards.
+            prepare()
         except Exception as e:
             if backend == "cpu":
                 raise
             use_cpu = False
             cpu_note = str(e)
+            if log:
+                log(f"compiled NIT backend unavailable ({e}); using numpy")
     V0 = float(np.sum(cell_volume(eta, tables)))
     vol_in = 0.0
     vol_out = 0.0
@@ -229,6 +237,8 @@ def _run_nit_ref(deck, dt: float | None = None, path: bool = False, backend: str
                 raise
             use_cpu = False
             cpu_note = str(e)
+            if log:
+                log(f"compiled NIT backend failed at t={t:g} s ({e}); finishing on numpy")
             eta, qx, qy = nit_step(eta, qx, qy, tables, step, n=n_field, path=path,
                                    face_rule=face_rule, friction=friction,
                                    advection=adv_on, **step_knobs)
@@ -338,10 +348,16 @@ def _condition(deck_path: Path, out: str | None, name: str | None) -> int:
     return 0
 
 
-def _run_core(solver: str, deck, backend: str, out_dir: Path) -> dict:
+def _run_core(solver: str, deck, backend: str, out_dir: Path, log=None) -> dict:
     """ACC / COA / COC / COH on segais.core (written from the published methods)."""
     from .core import run_deck
-    return run_deck(deck, solver, backend=backend, out_dir=out_dir)
+    return run_deck(deck, solver, backend=backend, out_dir=out_dir, log=log)
+
+
+def _note(message: str) -> None:
+    """Run-time notes (backend fallbacks, solver advice) go to stderr; stdout keeps the
+    one-line result."""
+    print(f"note: {message}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -462,13 +478,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.solver == "nit":
             stats = _run_nit_ref(
                 deck, path=args.path, backend=args.backend, out_dir=out_dir,
-                face_rule=args.face_rule, friction=args.nit_friction,
+                face_rule=args.face_rule, friction=args.nit_friction, log=_note,
             )
             stats.setdefault("z_units", deck.z_units)
             stats.setdefault("xy_units", deck.xy_units)
             _write_stats(out_dir, deck.resroot, stats)
         else:
-            stats = _run_core(args.solver, deck, args.backend, out_dir)
+            stats = _run_core(args.solver, deck, args.backend, out_dir, log=_note)
             verdict = (stats.get("lia_check") or {}).get("verdict")
             if verdict and verdict != "ok":
                 print(f"note: {verdict}: " + "; ".join(stats["lia_check"].get("reasons", [])),
