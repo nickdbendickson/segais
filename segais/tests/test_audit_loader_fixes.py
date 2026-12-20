@@ -117,3 +117,34 @@ def test_qfix_source_adds_water_in_a_run(tmp_path):
     st = json.loads((tmp_path / "out" / "run.stats.json").read_text())
     assert st["vol_in_m3"] == pytest.approx(0.2 * 10.0 * 10.0)   # q * sim_time * dx
     assert abs(st["mass_error_m3"]) < 1e-9
+
+
+# --- #42: the .bdy time unit is read, not defaulted ------------------------------------------
+
+@pytest.mark.parametrize("unit,scale", [
+    ("seconds", 1.0), ("second", 1.0), ("sec", 1.0), ("secs", 1.0), ("s", 1.0),
+    ("minutes", 60.0), ("minute", 60.0), ("min", 60.0), ("mins", 60.0),
+    ("hours", 3600.0), ("Hours", 3600.0), ("hour", 3600.0), ("hrs", 3600.0), ("hr", 3600.0),
+    ("h", 3600.0), ("HOURS", 3600.0),
+    ("days", 86400.0), ("day", 86400.0), ("d", 86400.0),
+])
+def test_bdy_time_units_are_scaled(tmp_path, unit, scale):
+    """`25 hour` / `25 hrs` used to be read as 25 seconds (3600x too fast)."""
+    from segais.loaders.par import _read_bdy
+    (tmp_path / "x.bdy").write_text(f"c\nin\n2 {unit}\n1.0 0\n2.0 24\n")
+    assert _read_bdy(tmp_path / "x.bdy")["in"].times.tolist() == [0.0, 24.0 * scale]
+
+
+@pytest.mark.parametrize("unit", ["hrz", "fortnights", "24", "metres", "houres"])
+def test_unknown_bdy_time_unit_is_refused(tmp_path, unit):
+    from segais.loaders.par import _read_bdy
+    (tmp_path / "x.bdy").write_text(f"c\nin\n2 {unit}\n1.0 0\n2.0 24\n")
+    with pytest.raises(ValueError, match=f"unknown time unit '{unit}'.*seconds, minutes, "
+                                         "hours or days"):
+        _read_bdy(tmp_path / "x.bdy")
+
+
+def test_bdy_without_a_unit_word_is_seconds(tmp_path):
+    from segais.loaders.par import _read_bdy
+    (tmp_path / "x.bdy").write_text("c\nin\n2\n1.0 0\n2.0 24\n")
+    assert _read_bdy(tmp_path / "x.bdy")["in"].times.tolist() == [0.0, 24.0]

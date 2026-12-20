@@ -378,10 +378,23 @@ def _place_sources(pts: list[Point], series: dict[str, Series], xll: float, yll:
     return sources
 
 
+# .bdy time units, seconds per unit. LISFLOOD-FP writes seconds / minutes / hours / days;
+# the singular forms and the usual abbreviations are taken too, case does not matter.
+# Anything else raises: a silent default of seconds used to run an `hours` hydrograph
+# written as `hrs` 3600x too fast.
+_BDY_UNITS = {
+    "seconds": 1.0, "second": 1.0, "secs": 1.0, "sec": 1.0, "s": 1.0,
+    "minutes": 60.0, "minute": 60.0, "mins": 60.0, "min": 60.0,
+    "hours": 3600.0, "hour": 3600.0, "hrs": 3600.0, "hr": 3600.0, "h": 3600.0,
+    "days": 86400.0, "day": 86400.0, "d": 86400.0,
+}
+
+
 def _read_bdy(path: Path) -> dict[str, Series]:
     """.bdy time series.
 
-    Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs.
+    Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs. The unit
+    word is one of _BDY_UNITS (seconds when absent); an unknown unit raises.
 
     Each series needs at least one pair, exactly the n pairs it declares, finite numbers and
     times that never go backwards. Between its first and last time the flow is interpolated
@@ -410,7 +423,10 @@ def _read_bdy(path: Path) -> dict[str, Series]:
                              "least one")
         n = int(nf)
         unit = p[1].lower() if len(p) > 1 else "seconds"
-        scale = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}.get(unit, 1.0)
+        if unit not in _BDY_UNITS:
+            raise ValueError(f"{path}: series '{name}': unknown time unit '{p[1]}' in "
+                             f"'{lines[i - 1]}' (use seconds, minutes, hours or days)")
+        scale = _BDY_UNITS[unit]
         ts, vs = [], []
         for k in range(n):
             if i >= len(lines):
