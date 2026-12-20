@@ -209,3 +209,39 @@ def test_par_deck_refuses_a_misregistered_grid_too(tmp_path):
     with pytest.raises(ValueError, match="roughness grid is not registered.*xllcorner 10"):
         load_par(tmp_path / "a.par")
     assert load_par(tmp_path / "b.par").h0.shape == (4, 4)
+
+
+# --- #44: a missing saveint stays "no snapshots" after --sim-time ----------------------------
+
+def test_par_saveint_default_survives_a_sim_time_override(tmp_path):
+    """The .par default used to be sim_time + 10 frozen at load, so `--sim-time 86400` on a
+    deck without saveint made 0 < saveint <= sim_time true and wrote thousands of .wd
+    rasters; the .toml path did not. Both now mean "no snapshots" unless saveint is set."""
+    from segais.cli import _apply_deck_overrides
+    from segais.loaders import load_par, load_toml
+    _asc(tmp_path / "dem.asc", np.zeros((4, 4)))
+    (tmp_path / "run.par").write_text("demfile dem.asc\nz_units m\nxy_units m\nsim_time 3600\n")
+    (tmp_path / "run.toml").write_text('[domain]\ndem = "dem.asc"\nz_units = "m"\n'
+                                       'xy_units = "m"\n[time]\nsim_time = 3600\n')
+    for d in (_apply_deck_overrides(load_par(tmp_path / "run.par"), {"sim_time": 86400.0}),
+              load_toml(tmp_path / "run.toml", {"sim_time": 86400.0})):
+        assert d.sim_time == 86400.0
+        assert not (0.0 < d.saveint <= d.sim_time), d.saveint
+    # an explicit saveint, in the deck or on the command line, is kept
+    assert _apply_deck_overrides(load_par(tmp_path / "run.par"), {"saveint": 600.0}).saveint == 600.0
+    (tmp_path / "s.par").write_text("demfile dem.asc\nz_units m\nxy_units m\nsim_time 3600\n"
+                                    "saveint 900\n")
+    assert load_par(tmp_path / "s.par").saveint == 900.0
+
+
+def test_lengthened_par_run_writes_no_snapshots(tmp_path):
+    par = _wet_par(tmp_path)                 # sim_time 20, no saveint
+    assert main(["run", str(par), "--solver", "nit", "--backend", "numpy",
+                 "--sim-time", "40"]) == 0
+    out = tmp_path / "out"
+    assert (out / "run.max").is_file()
+    assert sorted(p.name for p in out.glob("run-*.wd")) == []
+    # and asking for snapshots still works
+    assert main(["run", str(par), "--solver", "nit", "--backend", "numpy",
+                 "--sim-time", "40", "--saveint", "20"]) == 0
+    assert sorted(p.name for p in out.glob("run-*.wd")) == ["run-0001.wd", "run-0002.wd"]

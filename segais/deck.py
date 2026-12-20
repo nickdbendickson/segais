@@ -89,7 +89,7 @@ class Deck:
     cfl: float = 0.5
     theta: float | None = None             # weighting factor (acc/coc); None = 0.7
     massint: float = 0.0
-    saveint: float = 0.0
+    saveint: float = 0.0                   # .wd snapshot interval (s); 0 = none
     arr_depth: float = 0.0                 # inittm_depth
     physicalinflow: bool = False
     fric2d: bool = True

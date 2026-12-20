@@ -100,7 +100,7 @@ def load_toml(path: str | Path, overrides: dict[str, Any] | None = None) -> Deck
         cfl=float(time.get("cfl", 0.5)),
         theta=float(time["theta"]) if "theta" in time else None,
         massint=float(time.get("massint", 0.0)),
-        saveint=float(out.get("saveint", sim_time + 10.0)),
+        saveint=float(out.get("saveint", 0.0)),      # 0 = no depth snapshots
         arr_depth=float(domain.get("arrival_depth", 0.0)),
         physicalinflow=parse_flag(src.get("physicalinflow", False), "physicalinflow"),
         fric2d=not parse_flag(domain.get("friction_1d", False), "friction_1d"),

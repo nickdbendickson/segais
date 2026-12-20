@@ -276,7 +276,9 @@ def load_par(par_path: str | Path) -> Deck:
         cfl=float(par.get("cfl", 0.5)),
         theta=float(par["theta"]) if "theta" in par else None,
         massint=float(par.get("massint", 0.0)),
-        saveint=float(par.get("saveint", sim_time + 10.0)),
+        # 0 = no depth snapshots. The old default, sim_time + 10, was frozen here before a
+        # CLI --sim-time override, so lengthening a run switched snapshots on (#44).
+        saveint=float(par.get("saveint", 0.0)),
         arr_depth=float(par.get("inittm_depth", 0.0)),
         physicalinflow=parse_flag(par.get("physicalinflow", False), "physicalinflow"),
         fric2d=not parse_flag(par.get("1dfriction", False), "1dfriction"),
