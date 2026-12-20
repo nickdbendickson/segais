@@ -351,10 +351,11 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run a deck")
     run.add_argument("deck", help=".par or .toml file")
     run.add_argument("--solver", default="acc",
-                     choices=["acc", "nit", "coc", "coa", "coh"],
+                     choices=["acc", "nit", "coc", "coa", "coh", "hyb"],
                      help="acc (default, local inertial), nit (subgrid), coc (with a "
                           "depth-damped convective term; for dam breaks on a flat wet bed), "
-                          "coa and coh (adaptive theta; experimental)")
+                          "coa and coh (adaptive theta; experimental), hyb (Froude-switched "
+                          "convection; experimental)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: 4-connected flood-fill face depths on NumPy (a slow "
                           "cross-check; same result as the default face rule)")

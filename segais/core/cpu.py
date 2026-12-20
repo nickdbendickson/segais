@@ -26,7 +26,7 @@ class Config(ctypes.Structure):
         "free_n", "free_s", "free_e", "free_w", "cbrt_iters")] + \
         [(k, ctypes.c_double) for k in (
             "dx", "theta", "g", "h_dry", "h_max", "h_vel", "h_ramp",
-            "conv_cap", "h_check", "drop_ratio")]
+            "conv_cap", "h_check", "drop_ratio", "fr_low", "fr_high")]
 
 
 def load_library(log=None):
@@ -86,6 +86,7 @@ class CpuBackend:
         c.h_dry, c.h_max, c.h_vel, c.h_ramp = P.H_DRY, P.H_MAX, P.H_VEL, P.H_RAMP
         c.conv_cap = P.CONV_CAP
         c.h_check, c.drop_ratio = P.H_CHECK, P.DROP_RATIO
+        c.fr_low, c.fr_high = P.FR_LOW, P.FR_HIGH
         self.cfg = c
         self.z = np.ascontiguousarray(grid.z, dtype=np.float64)
         self.n = np.ascontiguousarray(grid.n, dtype=np.float64)
