@@ -11,5 +11,7 @@ with momentum, on a cell-centred modal state of 3 coefficients per variable
 build on: FV1 is this scheme with the slope modes held at zero.
 """
 from .scheme2d import DG2State, Bed, simulate_dg2, step_dg2
+from .hybrid import simulate_fv1dg2, simulate_accdg2
 
-__all__ = ["DG2State", "Bed", "simulate_dg2", "step_dg2"]
+__all__ = ["DG2State", "Bed", "simulate_dg2", "step_dg2",
+           "simulate_fv1dg2", "simulate_accdg2"]
