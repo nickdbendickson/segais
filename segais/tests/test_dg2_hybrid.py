@@ -86,6 +86,52 @@ def test_fv1dg2_front_is_localised():
     assert abs(st["mass_err"]) / st["vol0"] < 1e-9
 
 
+def test_cli_dg2_solvers_run_and_spread(tmp_path):
+    """`segais run --solver {dg2,fv1dg2,accdg2}` goes end-to-end on the example deck: it
+    moves water, conserves mass, and writes a depth raster that spread past the dam."""
+    import json
+    import shutil
+    from pathlib import Path
+
+    from segais.cli import main
+
+    here = Path(__file__).parent.parent / "examples"
+    for solver in ("dg2", "fv1dg2", "accdg2"):
+        case = tmp_path / solver
+        case.mkdir()
+        for f in here.iterdir():
+            if f.is_file():
+                shutil.copy(f, case / f.name)
+        assert main(["run", str(case / "dg2_dam.toml"), "--solver", solver]) == 0
+        out = case / "results"
+        stats = json.loads(next(out.glob("*.stats.json")).read_text())
+        assert stats["solver"] == solver and stats["backend"] == "numpy"
+        assert stats["max_speed_m_s"] > 0.1, (solver, stats["max_speed_m_s"])
+        assert abs(stats["mass_error_m3"]) < 1e-6, (solver, stats["mass_error_m3"])
+        mx = np.loadtxt(next(out.glob("*.max")), skiprows=6)
+        assert (mx[:, 5:] > 0.01).any(), solver        # water crossed the dam at col 5
+
+
+def test_cli_dg2_rejects_cpu_backend(tmp_path):
+    """The DG2 solvers have no compiled kernel yet, so --backend cpu fails cleanly rather
+    than silently running something else."""
+    import shutil
+    from pathlib import Path
+
+    import pytest
+
+    from segais.cli import main
+
+    here = Path(__file__).parent.parent / "examples"
+    case = tmp_path / "cpu"
+    case.mkdir()
+    for f in here.iterdir():
+        if f.is_file():
+            shutil.copy(f, case / f.name)
+    with pytest.raises(ValueError, match="no compiled CPU backend"):
+        main(["run", str(case / "dg2_dam.toml"), "--solver", "dg2", "--backend", "cpu"])
+
+
 if __name__ == "__main__":
     import pytest, sys
     sys.exit(pytest.main([__file__, "-v"]))

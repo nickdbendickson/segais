@@ -1,0 +1,14 @@
+# Minimal DG2 dam-break smoke deck: flat bed, 2 m behind a dam at col 5, dry downstream.
+[domain]
+dem = "dg2_flat.asc"
+start = "dg2_dam_start.asc"
+roughness = 0.0
+z_units = "metres"
+xy_units = "metres"
+
+[time]
+sim_time = 8.0
+initial_tstep = 2.0
+
+[output]
+saveint = 0
