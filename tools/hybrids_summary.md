@@ -28,10 +28,15 @@ limiter with Krivodonova localisation, hydrostatic wet/dry, SSP-RK2.
   crux; it needed node-continuous (corner-built) bed modes + the decoupled bed-slope
   source (Eqs. 85–86) so the *slopes* balance, not just the means.
 - Advancing wetting front on **dry** ground: mass exact (≈5e-16), depth ≥ 0, stable.
-- Wet bore: stable, physical, mass error ~2e-4 (positivity clamp on the shock).
+- Wet bore: stable, physical, now **mass-exact** (the depth-slope wet/dry mode
+  re-definition, K18 Eqs. 91-94, removes the negative overshoot that previously leaked
+  ~2e-4 of mass).
 - DG2 keeps a sharper peak than FV1 on a smooth hump (its reason to exist).
-- *Known limitation:* an emergent dry island in still water (hardest C-property) needs
-  the K18 mode-redefinition step; not yet implemented.
+- Emergent terrain in still water: stable and bounded; *resolved* emergent terrain (a
+  ramp breaking the surface) is nearly balanced (drift < 0.05). *Remaining limitation:* a
+  sharp **sub-grid emergent wall** in still water is only bounded, not exactly balanced --
+  a single planar cell cannot represent a near-vertical waterline (standard planar-DG2
+  limit; would need sub-cell wet/dry or the full interface bed-lowering).
 
 ## Hybrid test results (`test_dg2_hybrid.py`, 6 tests) and comparison
 

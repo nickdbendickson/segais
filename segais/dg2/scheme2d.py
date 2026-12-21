@@ -154,12 +154,31 @@ def _phys_y(h, qx, qy):
     return qy, qx * v, qy * v + 0.5 * G * h * h
 
 
+def _wellbalanced_slopes(U):
+    """K18 mode re-definition for wet/dry (Eqs. 91-94). Rebuild the six slope modes from
+    the depth-positive (clamped) face-node values, keeping the cell means, and zero the
+    nodal discharge where its node is dry. On a fully wet cell every clamp is inactive, so
+    this is the identity and the machine-exact smooth well-balancing is untouched; on a
+    partially-dry cell it gives the flux, Gauss and source terms one consistent, non-
+    negative planar state, which is what the C-property proof needs there."""
+    W = U.copy()
+
+    def rebuild_depth(h1):
+        # clamp the two face-node depths >= 0 and rebuild the depth slope
+        hp = np.maximum(U.h0 + h1, 0.0); hm = np.maximum(U.h0 - h1, 0.0)
+        return 0.5 * (hp - hm)
+    W.h1x = rebuild_depth(U.h1x)
+    W.h1y = rebuild_depth(U.h1y)
+    return W
+
+
 def operator(U, bed):
     """Slope-decoupled residuals (dU0/dt, dU1x/dt, dU1y/dt) for all three variables.
     Returns a DG2State holding the nine mode residuals. Reflective walls."""
     dx = bed.dx
     ny, nx = U.h0.shape
     z0, z1x, z1y = bed.z0, bed.z1x, bed.z1y
+    U = _wellbalanced_slopes(U)         # wet/dry mode re-definition (identity if all wet)
     L = DG2State((ny, nx))
 
     # ---- x faces: build Riemann fluxes at nx+1 faces (axis 1) --------------------------

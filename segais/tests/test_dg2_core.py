@@ -69,8 +69,10 @@ def test_dam_break_wet_bed():
     h0 = np.zeros((ny, nx)); h0[:, :20] = 2.0; h0[:, 20:] = 0.2
     U, bed, st = simulate_dg2(z, h0, dx, sim_time=12.0)
     assert np.all(U.h0 >= 0.0)
-    assert np.isfinite(st["max_depth"])
-    assert abs(st["mass_err"]) / st["vol0"] < 1e-3
+    assert np.isfinite(st["max_depth"]) and st["max_depth"] < 2.2    # no unphysical pile-up
+    # the depth-slope wet/dry mode re-definition removes the negative overshoot, so the
+    # bore is now essentially mass-exact (not just < 1e-3)
+    assert abs(st["mass_err"]) / st["vol0"] < 1e-6
 
 
 def test_fv1_mode_runs():
@@ -83,6 +85,26 @@ def test_fv1_mode_runs():
     assert abs(st["mass_err"]) / st["vol0"] < 1e-10
     # FV1 => slope modes stay exactly zero
     assert np.max(np.abs(U.h1x)) == 0.0 and np.max(np.abs(U.qx1x)) == 0.0
+
+
+def test_emergent_terrain_bounded_and_resolved_balanced():
+    """Wet/dry mode re-definition keeps still water over emergent terrain stable (no
+    blow-up), and *resolved* emergent terrain (a gentle ramp breaking the surface) is
+    nearly balanced. A sharp sub-grid emergent wall is only bounded, not exactly balanced
+    -- a documented planar-DG2 limitation."""
+    ny, nx, dx = 16, 30, 5.0
+    # (a) sharp block island, deep still water: must stay finite and bounded
+    z = np.zeros((ny, nx)); z[6:10, 12:18] = 2.0
+    bed = Bed(z, dx); eta0 = 1.0
+    U, bed, st = simulate_dg2(z, np.maximum(eta0 - bed.z0, 0.0), dx, sim_time=120.0)
+    assert np.isfinite(st["peak_speed"]) and st["peak_speed"] < 5.0
+    assert np.all(U.h0 >= 0.0)
+    # (b) a resolved ramp emerging through the surface: nearly at rest
+    xx = np.linspace(0, 2.0, nx)[None, :] * np.ones((ny, 1)); z2 = xx
+    bed2 = Bed(z2, dx)
+    U2, bed2, st2 = simulate_dg2(z2, np.maximum(eta0 - bed2.z0, 0.0), dx, sim_time=120.0)
+    eta2 = U2.h0 + bed2.z0; wet2 = U2.h0 > 1e-2
+    assert np.max(np.abs(eta2[wet2] - eta0)) < 0.05
 
 
 def test_dg2_sharper_than_fv1():
