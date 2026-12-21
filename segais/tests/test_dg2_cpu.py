@@ -1,0 +1,85 @@
+"""The compiled DG2 kernel (segais/dg2/cpu.cpp) is bit-identical to the NumPy reference
+(segais/dg2/scheme2d.py), the same bar the core solvers hold: np.array_equal, every mode,
+every step. dt is the shared NumPy dt_cfl, so a whole run matches to the last bit."""
+import numpy as np
+import pytest
+
+from segais.dg2 import scheme2d as S
+
+
+def _have_cpu():
+    try:
+        from segais.dg2.cpu import load_library
+        load_library()
+        return True
+    except Exception:
+        return False
+
+
+HAVE_CPU = _have_cpu()
+skip = pytest.mark.skipif(not HAVE_CPU, reason="no C++ compiler for the DG2 CPU build")
+
+
+def _make_state(ny, nx, dx, seed):
+    """A varied wet/dry field with discharge and non-hydrostatic slopes, so the limiter,
+    wet/dry front, HLL dry branches and mode re-definition all fire."""
+    rng = np.random.default_rng(seed)
+    xx = np.linspace(0, 1, nx)[None, :] * np.ones((ny, 1))
+    yy = np.linspace(0, 1, ny)[:, None] * np.ones((1, nx))
+    z = 0.8 * xx + 0.5 * yy + 0.3 * np.sin(4 * xx) + 0.4 * (xx > 0.7)
+    bed = S.Bed(z, dx)
+    h0 = np.maximum(0.9 - bed.z0, 0.0)
+    h0 = np.maximum(h0 + 0.05 * rng.standard_normal((ny, nx)) * (h0 > 0), 0.0)
+    U = S.DG2State((ny, nx))
+    U.h0 = np.ascontiguousarray(h0)
+    wet = h0 > S.TOL_HDRY
+
+    def w(scale, base=None):
+        v = scale * rng.standard_normal((ny, nx))
+        if base is not None:
+            v = base + v
+        return np.ascontiguousarray(np.where(wet, v, 0.0))
+    U.h1x = w(0.02, -bed.z1x); U.h1y = w(0.02, -bed.z1y)
+    U.qx0 = w(0.3); U.qy0 = w(0.3)
+    U.qx1x = w(0.05); U.qx1y = w(0.05); U.qy1x = w(0.05); U.qy1y = w(0.05)
+    return U, bed
+
+
+@skip
+@pytest.mark.parametrize("shape", [(12, 18), (1, 20), (20, 1), (3, 3), (40, 10)])
+@pytest.mark.parametrize("limiter", [True, False])
+def test_cpu_bit_identical_stepwise(shape, limiter):
+    from segais.dg2 import cpu as C
+    lib = C.load_library()
+    ny, nx = shape
+    Un, bed = _make_state(ny, nx, 5.0, seed=ny * 100 + nx)
+    Uc = Un.copy()
+    for a in S.DG2State.NAMES:
+        setattr(Uc, a, np.ascontiguousarray(getattr(Uc, a)))
+    for _ in range(10):
+        dt = S.dt_cfl(Un, 5.0)
+        dt = 2.0 if dt is None else min(dt, 2.0)
+        S.step_dg2(Un, bed, dt, limiter=limiter)
+        C.step_dg2_cpu(Uc, bed, dt, limiter=limiter, lib=lib)
+    for a in S.DG2State.NAMES:
+        assert np.array_equal(getattr(Un, a), getattr(Uc, a)), a
+
+
+@skip
+@pytest.mark.parametrize("wet_bed", [False, True])
+def test_cpu_bit_identical_full_dam_break(wet_bed):
+    from segais.dg2 import cpu as C
+    ny, nx, dx = 10, 40, 5.0
+    z = np.zeros((ny, nx))
+    h0 = np.full((ny, nx), 1.0 if wet_bed else 0.0)
+    h0[:, :20] = 2.0
+    Un, _, sn = S.simulate_dg2(z, h0, dx, 6.0)
+    Uc, _, sc = C.simulate_dg2_cpu(z, h0, dx, 6.0)
+    assert sn["steps"] == sc["steps"]
+    for a in S.DG2State.NAMES:
+        assert np.array_equal(getattr(Un, a), getattr(Uc, a)), a
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(pytest.main([__file__, "-v"]))

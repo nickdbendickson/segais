@@ -348,20 +348,34 @@ def _run_dg2(solver: str, deck, backend: str, out_dir: Path) -> dict:
     """Full-SWE DG2 solvers on segais.dg2 (slope-decoupled RKDG2, from the papers):
     dg2 (uniform 2nd order), fv1dg2 (FV1/DG2 order switch), accdg2 (ACC/DG2 Froude
     switch). Cell-centred modal state, so this is a separate run path from the staggered
-    core solvers. NumPy backend; a bit-matching CPU kernel is not built yet."""
+    core solvers. dg2 has a compiled CPU kernel (bit-identical to NumPy); the two hybrids
+    are NumPy-only (their per-cell switching is Python-level)."""
     from .dg2 import simulate_dg2, simulate_fv1dg2, simulate_accdg2
-    if backend == "cpu":
-        raise ValueError("dg2 solvers have no compiled CPU backend yet; use --backend numpy")
+    # Only the plain dg2 solver has a compiled kernel (bit-identical to NumPy). The two
+    # hybrids switch order/model per cell in Python, so they stay on NumPy for now.
+    if backend == "cpu" and solver != "dg2":
+        raise ValueError(f"{solver} has no compiled CPU backend (its per-cell switching is "
+                         "Python-level); use --backend numpy")
     z = np.asarray(deck.z, dtype=np.float64)
     h0 = np.asarray(deck.h0, dtype=np.float64)
     dx = float(deck.dx)
     sim_time = float(deck.sim_time)
     dt_max = float(deck.initial_tstep) if deck.initial_tstep > 0 else 5.0
+    which = "numpy"
     t0 = time.perf_counter()
     if solver == "fv1dg2":
         U, bed, st = simulate_fv1dg2(z, h0, dx, sim_time, dt_max=dt_max)
     elif solver == "accdg2":
         U, bed, st = simulate_accdg2(z, h0, dx, sim_time, dt_max=dt_max)
+    elif solver == "dg2" and backend in ("cpu", "auto"):
+        try:
+            from .dg2.cpu import simulate_dg2_cpu
+            U, bed, st = simulate_dg2_cpu(z, h0, dx, sim_time, dt_max=dt_max)
+            which = "cpu"
+        except Exception:
+            if backend == "cpu":
+                raise
+            U, bed, st = simulate_dg2(z, h0, dx, sim_time, dt_max=dt_max)
     else:
         U, bed, st = simulate_dg2(z, h0, dx, sim_time, dt_max=dt_max)
     wall = time.perf_counter() - t0
@@ -371,7 +385,7 @@ def _run_dg2(solver: str, deck, backend: str, out_dir: Path) -> dict:
     speed = np.sqrt(u * u + v * v)
     stats = {
         "solver": solver,
-        "backend": "numpy",
+        "backend": which,
         "steps": st["steps"],
         "sim_time_s": st["t_end"],
         "wall_s": wall,

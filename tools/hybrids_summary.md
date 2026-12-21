@@ -63,3 +63,18 @@ because both get limited at the bore, so FV1/DG2 saves cost with little accuracy
 also little to gain. The hybrids' real win (low active share **with** maintained accuracy)
 is a large calm domain carrying a localised front — the flood-routing regime — where
 ACC/DG2 in particular runs almost entirely in cheap mode while keeping the front sharp.
+
+## Compiled CPU kernel (bit-identical)
+
+`segais/dg2/cpu.cpp` is a C++17/OpenMP build of one SSP-RK2 step, loaded by
+`segais/dg2/cpu.py` via ctypes and compiled with `-ffp-contract=off`. It mirrors
+`scheme2d.step_dg2` operation-for-operation, so it is **bit-identical** to the NumPy
+reference — the same bar the core solvers hold (`np.array_equal`, every mode, every
+step). `dt` is the shared NumPy `dt_cfl`, so a whole run matches to the last bit.
+
+- Parity: `segais/tests/test_dg2_cpu.py` — 10-step runs over five grid shapes (incl.
+  1-wide both ways) × limiter on/off, and full dry/wet dam breaks, all `array_equal`.
+- Speed: ~**8x** over NumPy on a 200x300 grid (16 threads), bit-for-bit the same answer.
+- `segais run --solver dg2 --backend cpu` (or `auto`) uses it. The two hybrids switch
+  order/model per cell in Python and stay NumPy-only for now (a natural follow-up: port
+  the per-cell mask into the kernel so fv1dg2/accdg2 get the same speed-up).
