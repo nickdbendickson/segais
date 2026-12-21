@@ -72,9 +72,17 @@ ACC/DG2 in particular runs almost entirely in cheap mode while keeping the front
 reference — the same bar the core solvers hold (`np.array_equal`, every mode, every
 step). `dt` is the shared NumPy `dt_cfl`, so a whole run matches to the last bit.
 
-- Parity: `segais/tests/test_dg2_cpu.py` — 10-step runs over five grid shapes (incl.
-  1-wide both ways) × limiter on/off, and full dry/wet dam breaks, all `array_equal`.
-- Speed: ~**8x** over NumPy on a 200x300 grid (16 threads), bit-for-bit the same answer.
-- `segais run --solver dg2 --backend cpu` (or `auto`) uses it. The two hybrids switch
-  order/model per cell in Python and stay NumPy-only for now (a natural follow-up: port
-  the per-cell mask into the kernel so fv1dg2/accdg2 get the same speed-up).
+All three solvers run on the kernel. The two hybrids compute their per-cell FV1 mask in
+NumPy (cheap, O(cells) — the Krivodonova activity indicator for fv1dg2, the Froude switch
+for accdg2) and hand it to one shared masked step `dg2_step_masked`, which forces the
+masked cells to FV1 after each `_front_first_order` (exactly `hybrid._apply_fv1`). So the
+heavy work is in C++ while the mask stays a one-line NumPy expression, bit-identical to
+the reference.
+
+- Parity: `segais/tests/test_dg2_cpu.py` — plain dg2 over five grid shapes (incl. 1-wide
+  both ways) × limiter on/off × 10 steps and full dry/wet dam breaks; both hybrids over
+  dam breaks (dry/wet) and a calm pond (heavy FV1 path). All `array_equal`, and the
+  hybrids' DG2-active fractions match to the bit.
+- Speed (200x300, 16 threads), bit-for-bit the same answer: dg2 ~**8x**, fv1dg2 ~**6x**,
+  accdg2 ~**7x** over NumPy.
+- `segais run --solver {dg2,fv1dg2,accdg2} --backend cpu` (or `auto`) uses it.

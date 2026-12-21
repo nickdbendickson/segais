@@ -14,6 +14,7 @@ from . import scheme2d as S
 _SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu.cpp")
 _LIB = None
 _d = ctypes.POINTER(ctypes.c_double)
+_u8 = ctypes.POINTER(ctypes.c_uint8)
 
 
 class Config(ctypes.Structure):
@@ -36,6 +37,8 @@ def load_library(log=None):
     lib.dg2_threads.restype = ctypes.c_int
     lib.dg2_step.argtypes = [ctypes.POINTER(Config), ctypes.c_double] + [_d] * 12
     lib.dg2_step.restype = None
+    lib.dg2_step_masked.argtypes = [ctypes.POINTER(Config), ctypes.c_double] + [_d] * 12 + [_u8]
+    lib.dg2_step_masked.restype = None
     _LIB = lib
     return lib
 
@@ -63,6 +66,82 @@ def step_dg2_cpu(U, bed, dt, limiter=True, lib=None):
         assert a.flags["C_CONTIGUOUS"] and a.dtype == np.float64
     lib.dg2_step(ctypes.byref(cfg), ctypes.c_double(float(dt)), *[_pp(a) for a in args])
     return U
+
+
+def step_masked_cpu(U, bed, dt, fv1_mask, lib=None):
+    """One SSP-RK2 step on the compiled kernel with the fv1_mask cells forced to FV1 each
+    stage (hybrid._step_masked), modifying U in place. fv1_mask is a (ny, nx) bool/uint8
+    array of the cells to hold first-order (the complement of the DG2-active cells)."""
+    lib = lib or load_library()
+    cfg = _cfg(bed, True)
+    mask = np.ascontiguousarray(fv1_mask, dtype=np.uint8)
+    args = [U.h0, U.h1x, U.h1y, U.qx0, U.qx1x, U.qx1y, U.qy0, U.qy1x, U.qy1y,
+            bed.z0, bed.z1x, bed.z1y]
+    for a in args:
+        assert a.flags["C_CONTIGUOUS"] and a.dtype == np.float64
+    lib.dg2_step_masked(ctypes.byref(cfg), ctypes.c_double(float(dt)),
+                        *[_pp(a) for a in args], mask.ctypes.data_as(_u8))
+    return U
+
+
+def _run_hybrid_cpu(z_cell, h0, dx, sim_time, mask_fn, dt_max=5.0):
+    """hybrid._run but each step on the compiled masked kernel. Bit-identical: the mask
+    and dt are the same NumPy expressions as the reference, only the heavy step is in C++."""
+    lib = load_library()
+    bed = S.Bed(z_cell, dx)
+    ny, nx = bed.z0.shape
+    U = S.DG2State((ny, nx))
+    U.h0 = np.ascontiguousarray(np.maximum(np.asarray(h0, float), 0.0))
+    wet = U.h0 > S.TOL_HDRY
+    U.h1x = np.ascontiguousarray(np.where(wet, -bed.z1x, 0.0))
+    U.h1y = np.ascontiguousarray(np.where(wet, -bed.z1y, 0.0))
+    t = 0.0
+    steps = 0
+    active_frac_sum = 0.0
+    vol0 = float(np.sum(U.h0)) * dx * dx
+    while t < sim_time:
+        dt = S.dt_cfl(U, dx)
+        dt = dt_max if dt is None else min(dt, dt_max)
+        dt = min(dt, sim_time - t)
+        if dt <= 0:
+            break
+        active = mask_fn(U, bed)
+        active_frac_sum += float(np.mean(active))
+        step_masked_cpu(U, bed, dt, ~active, lib=lib)
+        t += dt
+        steps += 1
+    vol1 = float(np.sum(U.h0)) * dx * dx
+    u = S._vel(U.h0, U.qx0)
+    v = S._vel(U.h0, U.qy0)
+    stats = {"steps": steps, "t_end": t, "vol0": vol0, "vol1": vol1,
+             "mass_err": vol1 - vol0, "peak_speed": float(np.max(np.sqrt(u * u + v * v))),
+             "max_depth": float(np.max(U.h0)),
+             "mean_active_frac": active_frac_sum / max(steps, 1)}
+    return U, bed, stats
+
+
+def simulate_fv1dg2_cpu(z_cell, h0, dx, sim_time, activity_thr=1e-3, dt_max=5.0):
+    """Hybrid 1 (FV1/DG2 order switch) on the compiled kernel. Reuses the NumPy activity
+    mask, so bit-identical to hybrid.simulate_fv1dg2."""
+    from .hybrid import _activity_mask
+
+    def mask_fn(U, bed):
+        _activity_mask.thr = activity_thr
+        return _activity_mask(U, bed)
+    return _run_hybrid_cpu(z_cell, h0, dx, sim_time, mask_fn, dt_max)
+
+
+def simulate_accdg2_cpu(z_cell, h0, dx, sim_time, fr_lo=0.25, fr_hi=0.75, dt_max=5.0):
+    """Hybrid 2 (ACC/DG2 Froude switch) on the compiled kernel. Reuses the NumPy Froude
+    mask, so bit-identical to hybrid.simulate_accdg2."""
+    from .hybrid import _froude
+
+    def mask_fn(U, bed):
+        fr = _froude(U)
+        dry = U.h0 <= S.TOL_HDRY
+        near = dry | S._E(dry) | S._W(dry) | S._N(dry) | S._S(dry)
+        return near | (fr > 0.5 * (fr_lo + fr_hi))
+    return _run_hybrid_cpu(z_cell, h0, dx, sim_time, mask_fn, dt_max)
 
 
 def simulate_dg2_cpu(z_cell, h0, dx, sim_time, dt_max=5.0, limiter=True):

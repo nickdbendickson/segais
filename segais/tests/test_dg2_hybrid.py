@@ -105,19 +105,18 @@ def test_cli_dg2_solvers_run_and_spread(tmp_path):
         assert main(["run", str(case / "dg2_dam.toml"), "--solver", solver]) == 0
         out = case / "results"
         stats = json.loads(next(out.glob("*.stats.json")).read_text())
-        # dg2 uses the compiled kernel when a compiler is present (else numpy); the two
-        # hybrids are numpy-only
+        # all three use the compiled kernel when a compiler is present, else numpy
         assert stats["solver"] == solver
-        assert stats["backend"] in (("numpy", "cpu") if solver == "dg2" else ("numpy",))
+        assert stats["backend"] in ("numpy", "cpu")
         assert stats["max_speed_m_s"] > 0.1, (solver, stats["max_speed_m_s"])
         assert abs(stats["mass_error_m3"]) < 1e-6, (solver, stats["mass_error_m3"])
         mx = np.loadtxt(next(out.glob("*.max")), skiprows=6)
         assert (mx[:, 5:] > 0.01).any(), solver        # water crossed the dam at col 5
 
 
-def test_cli_hybrid_rejects_cpu_backend(tmp_path):
-    """The hybrids switch per cell in Python, so --backend cpu fails cleanly rather than
-    silently running something else. (The plain dg2 solver does have a CPU kernel.)"""
+def test_cli_dg2_cpu_backend(tmp_path):
+    """--backend cpu runs all three solvers (dg2 and both hybrids) on the compiled kernel
+    and reports backend=cpu. Skipped when no C++ compiler is available."""
     import shutil
     from pathlib import Path
 
@@ -125,14 +124,25 @@ def test_cli_hybrid_rejects_cpu_backend(tmp_path):
 
     from segais.cli import main
 
+    try:
+        from segais.dg2.cpu import load_library
+        load_library()
+    except Exception:
+        pytest.skip("no C++ compiler for the DG2 CPU build")
+
     here = Path(__file__).parent.parent / "examples"
-    case = tmp_path / "cpu"
-    case.mkdir()
-    for f in here.iterdir():
-        if f.is_file():
-            shutil.copy(f, case / f.name)
-    with pytest.raises(ValueError, match="no compiled CPU backend"):
-        main(["run", str(case / "dg2_dam.toml"), "--solver", "fv1dg2", "--backend", "cpu"])
+    for solver in ("dg2", "fv1dg2", "accdg2"):
+        case = tmp_path / solver
+        case.mkdir()
+        for f in here.iterdir():
+            if f.is_file():
+                shutil.copy(f, case / f.name)
+        assert main(["run", str(case / "dg2_dam.toml"), "--solver", solver,
+                     "--backend", "cpu"]) == 0
+        import json
+        stats = json.loads(next((case / "results").glob("*.stats.json")).read_text())
+        assert stats["backend"] == "cpu", (solver, stats["backend"])
+        assert abs(stats["mass_error_m3"]) < 1e-6, (solver, stats["mass_error_m3"])
 
 
 if __name__ == "__main__":

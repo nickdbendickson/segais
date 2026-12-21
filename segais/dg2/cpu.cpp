@@ -167,6 +167,22 @@ static void limit(const Config &c, Modes &U, const double *z0, const double *z1x
     std::memcpy(U.qy1y, oqy1y.data(), N * sizeof(double));
 }
 
+// ---- hybrid._apply_fv1 (in place, per-cell): force masked cells to FV1 this stage ----
+// Hold the free surface flat (h-slope = -z-slope) and zero discharge slopes where masked.
+static void apply_fv1(const Config &c, Modes &U, const double *z1x, const double *z1y,
+                      const uint8_t *mask) {
+    const int ny = c.ny, nx = c.nx;
+    #pragma omp parallel for
+    for (int i = 0; i < ny; ++i)
+        for (int j = 0; j < nx; ++j) {
+            size_t k = (size_t)i * nx + j;
+            if (mask[k]) {
+                U.h1x[k] = -z1x[k]; U.h1y[k] = -z1y[k];
+                U.qx1x[k] = 0.0; U.qx1y[k] = 0.0; U.qy1x[k] = 0.0; U.qy1y[k] = 0.0;
+            }
+        }
+}
+
 // ---- scheme2d._clamp_dry (in place, per-cell) ---------------------------------------
 static void clamp_dry(const Config &c, Modes &U) {
     const int ny = c.ny, nx = c.nx; const double tol = c.tol_hdry;
@@ -309,17 +325,13 @@ int dg2_threads(int n) {
 #endif
 }
 
-// One SSP-RK2 (Heun) step in place on the nine arrays (scheme2d.step_dg2).
-void dg2_step(const Config *cfg, double dt,
-              double *h0, double *h1x, double *h1y,
-              double *qx0, double *qx1x, double *qx1y,
-              double *qy0, double *qy1x, double *qy1y,
-              const double *z0, const double *z1x, const double *z1y) {
-    const Config c = *cfg;
+// Shared SSP-RK2 (Heun) step body (scheme2d.step_dg2 / hybrid._step_masked). When mask
+// is non-null, the masked cells are forced to FV1 after each _front_first_order, exactly
+// as hybrid._apply_fv1 does (and the hybrid driver always limits, so c.limiter is set by
+// the caller). c is taken by value so the masked wrapper's limiter override stays local.
+static void do_step(Config c, Modes &U, const double *z0, const double *z1x,
+                    const double *z1y, double dt, const uint8_t *mask) {
     const size_t N = (size_t)c.ny * c.nx;
-    Modes U{h0, h1x, h1y, qx0, qx1x, qx1y, qy0, qy1x, qy1y};
-
-    // scratch for U1 and the two residual evaluations
     std::vector<double> buf(N * 9), l1(N * 9), l2(N * 9);
     double *b = buf.data();
     Modes U1{b, b+N, b+2*N, b+3*N, b+4*N, b+5*N, b+6*N, b+7*N, b+8*N};
@@ -327,28 +339,51 @@ void dg2_step(const Config *cfg, double dt,
     Modes L1{p1, p1+N, p1+2*N, p1+3*N, p1+4*N, p1+5*N, p1+6*N, p1+7*N, p1+8*N};
     double *p2 = l2.data();
     Modes L2{p2, p2+N, p2+2*N, p2+3*N, p2+4*N, p2+5*N, p2+6*N, p2+7*N, p2+8*N};
-    double *Uarr[9] = {h0, h1x, h1y, qx0, qx1x, qx1y, qy0, qy1x, qy1y};
+    double *Uarr[9] = {U.h0, U.h1x, U.h1y, U.qx0, U.qx1x, U.qx1y, U.qy0, U.qy1x, U.qy1y};
     double *U1arr[9] = {U1.h0, U1.h1x, U1.h1y, U1.qx0, U1.qx1x, U1.qx1y, U1.qy0, U1.qy1x, U1.qy1y};
     double *L1arr[9] = {L1.h0, L1.h1x, L1.h1y, L1.qx0, L1.qx1x, L1.qx1y, L1.qy0, L1.qy1x, L1.qy1y};
     double *L2arr[9] = {L2.h0, L2.h1x, L2.h1y, L2.qx0, L2.qx1x, L2.qx1y, L2.qy0, L2.qy1x, L2.qy1y};
 
     front_first_order(c, U, z1x, z1y);
+    if (mask) apply_fv1(c, U, z1x, z1y, mask);
     limit(c, U, z0, z1x, z1y);
     apply_operator(c, U, z0, z1x, z1y, L1);
-    // U1 = U + dt*L1
     #pragma omp parallel for
     for (int m = 0; m < 9; ++m)
         for (size_t k = 0; k < N; ++k) U1arr[m][k] = Uarr[m][k] + dt * L1arr[m][k];
     clamp_dry(c, U1);
     front_first_order(c, U1, z1x, z1y);
+    if (mask) apply_fv1(c, U1, z1x, z1y, mask);
     limit(c, U1, z0, z1x, z1y);
     apply_operator(c, U1, z0, z1x, z1y, L2);
-    // U = 0.5*U + 0.5*(U1 + dt*L2)
     #pragma omp parallel for
     for (int m = 0; m < 9; ++m)
         for (size_t k = 0; k < N; ++k)
             Uarr[m][k] = 0.5 * Uarr[m][k] + 0.5 * (U1arr[m][k] + dt * L2arr[m][k]);
     clamp_dry(c, U);
+}
+
+// One SSP-RK2 step, plain DG2 (scheme2d.step_dg2). limiter from cfg.
+void dg2_step(const Config *cfg, double dt,
+              double *h0, double *h1x, double *h1y,
+              double *qx0, double *qx1x, double *qx1y,
+              double *qy0, double *qy1x, double *qy1y,
+              const double *z0, const double *z1x, const double *z1y) {
+    Modes U{h0, h1x, h1y, qx0, qx1x, qx1y, qy0, qy1x, qy1y};
+    do_step(*cfg, U, z0, z1x, z1y, dt, nullptr);
+}
+
+// One SSP-RK2 step with the masked cells forced to FV1 each stage (hybrid._step_masked).
+// fv1_mask is a (ny*nx) uint8 array; the hybrid driver always limits, so force it on.
+void dg2_step_masked(const Config *cfg, double dt,
+                     double *h0, double *h1x, double *h1y,
+                     double *qx0, double *qx1x, double *qx1y,
+                     double *qy0, double *qy1x, double *qy1y,
+                     const double *z0, const double *z1x, const double *z1y,
+                     const uint8_t *fv1_mask) {
+    Config c = *cfg; c.limiter = 1;
+    Modes U{h0, h1x, h1y, qx0, qx1x, qx1y, qy0, qy1x, qy1y};
+    do_step(c, U, z0, z1x, z1y, dt, fv1_mask);
 }
 
 }  // extern "C"

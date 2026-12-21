@@ -80,6 +80,49 @@ def test_cpu_bit_identical_full_dam_break(wet_bed):
         assert np.array_equal(getattr(Un, a), getattr(Uc, a)), a
 
 
+@skip
+@pytest.mark.parametrize("hybrid,base", [("fv1dg2", 0.0), ("fv1dg2", 0.5),
+                                          ("accdg2", 0.0), ("accdg2", 0.5)])
+def test_cpu_bit_identical_hybrid_dam_break(hybrid, base):
+    """The masked hybrid kernels (dg2_step_masked) are bit-identical to the NumPy hybrids:
+    same FV1 mask (computed in NumPy), same masked step, full dam break."""
+    from segais.dg2 import hybrid as Hy
+    from segais.dg2 import cpu as C
+    ny, nx, dx = 12, 40, 5.0
+    z = np.zeros((ny, nx))
+    h0 = np.full((ny, nx), base)
+    h0[:, :20] = 2.0
+    if hybrid == "fv1dg2":
+        Un, _, sn = Hy.simulate_fv1dg2(z, h0, dx, 6.0)
+        Uc, _, sc = C.simulate_fv1dg2_cpu(z, h0, dx, 6.0)
+    else:
+        Un, _, sn = Hy.simulate_accdg2(z, h0, dx, 6.0)
+        Uc, _, sc = C.simulate_accdg2_cpu(z, h0, dx, 6.0)
+    assert sn["steps"] == sc["steps"]
+    assert sn["mean_active_frac"] == sc["mean_active_frac"]
+    for a in S.DG2State.NAMES:
+        assert np.array_equal(getattr(Un, a), getattr(Uc, a)), a
+
+
+@skip
+def test_cpu_bit_identical_hybrid_pond():
+    """Calm pond with a bump: the hybrids spend most cells in FV1, so this exercises the
+    masked (FV1) path heavily -- still bit-identical."""
+    from segais.dg2 import hybrid as Hy
+    from segais.dg2 import cpu as C
+    ny, nx, dx = 20, 30, 5.0
+    z = np.zeros((ny, nx))
+    h0 = np.full((ny, nx), 1.0)
+    h0[9:11, 14:16] = 1.2
+    for npf, cpf in ((Hy.simulate_fv1dg2, C.simulate_fv1dg2_cpu),
+                     (Hy.simulate_accdg2, C.simulate_accdg2_cpu)):
+        Un, _, sn = npf(z, h0, dx, 10.0)
+        Uc, _, sc = cpf(z, h0, dx, 10.0)
+        assert sn["steps"] == sc["steps"]
+        for a in S.DG2State.NAMES:
+            assert np.array_equal(getattr(Un, a), getattr(Uc, a)), a
+
+
 if __name__ == "__main__":
     import sys
     sys.exit(pytest.main([__file__, "-v"]))
