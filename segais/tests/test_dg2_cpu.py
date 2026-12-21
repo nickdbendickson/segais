@@ -123,6 +123,17 @@ def test_cpu_bit_identical_hybrid_pond():
             assert np.array_equal(getattr(Un, a), getattr(Uc, a)), a
 
 
+def test_accdg2_cpu_and_numpy_share_froude_default():
+    """Guard the one latent drift the parity review flagged: the cpu and NumPy accdg2
+    drivers must resolve the SAME default Froude switch (fr_lo, fr_hi), or a future
+    scheme2d.FR_LO would silently give them different FV1 masks."""
+    from segais.dg2 import cpu as C
+    from segais.dg2 import hybrid as Hy
+    # fr_lo is the 5th positional arg of both (z, h0, dx, sim_time, fr_lo, fr_hi, dt_max)
+    # -> defaults tuple: (fr_lo, fr_hi, dt_max)
+    assert C.simulate_accdg2_cpu.__defaults__[:2] == Hy.simulate_accdg2.__defaults__[:2]
+
+
 if __name__ == "__main__":
     import sys
     sys.exit(pytest.main([__file__, "-v"]))

@@ -131,9 +131,11 @@ def simulate_fv1dg2_cpu(z_cell, h0, dx, sim_time, activity_thr=1e-3, dt_max=5.0)
     return _run_hybrid_cpu(z_cell, h0, dx, sim_time, mask_fn, dt_max)
 
 
-def simulate_accdg2_cpu(z_cell, h0, dx, sim_time, fr_lo=0.25, fr_hi=0.75, dt_max=5.0):
+def simulate_accdg2_cpu(z_cell, h0, dx, sim_time, fr_lo=S.__dict__.get("FR_LO", 0.25),
+                        fr_hi=0.75, dt_max=5.0):
     """Hybrid 2 (ACC/DG2 Froude switch) on the compiled kernel. Reuses the NumPy Froude
-    mask, so bit-identical to hybrid.simulate_accdg2."""
+    mask, so bit-identical to hybrid.simulate_accdg2. The fr_lo default mirrors that
+    function's binding exactly (not a bare 0.25) so the two can never drift."""
     from .hybrid import _froude
 
     def mask_fn(U, bed):

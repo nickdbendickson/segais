@@ -8,6 +8,13 @@
 //
 // dt is passed in (computed by the identical NumPy dt_cfl in the driver), so no
 // floating reduction happens here and parity does not depend on summation order.
+//
+// Parity is for FINITE inputs (the only contract a flood run needs, and what the core
+// kernel assumes too): every sqrt argument is clamped >= 0 and every division is
+// zero-guarded, so no NaN/inf is produced internally. vmax/vmin/sign0 below do NOT
+// propagate a NaN the way np.maximum/np.sign do, so a NaN deliberately seeded into the
+// initial state is the one case where the two builds could differ -- not a reachable
+// state from real depth/bed data.
 #include <cmath>
 #include <cstdint>
 #include <cstring>
