@@ -64,6 +64,13 @@ def _build():
     return lib
 
 
+def prepare() -> None:
+    """Compile (or load the cached) kernel now, so a missing compiler or a failed build
+    surfaces here instead of at the first nit_step_cpu / nit_speed_cpu call. Raises
+    cpu_backend.BackendError when the kernel cannot be built."""
+    _build()
+
+
 def _arrays(tables):
     """Contiguous kernel inputs for a table set, built once and kept on the dict:
     sorted sub-cell levels, faces, lowest sub-cell (zbed) and lowest sub-edge per face."""

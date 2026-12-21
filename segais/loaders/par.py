@@ -193,6 +193,36 @@ def _read_asc(path: str | Path) -> tuple[np.ndarray, float, float, float, float]
             float(header.get("nodata_value", -9999)))
 
 
+def _read_aux_asc(path: str | Path, what: str, xll: float, yll: float, dx: float,
+                  dem: str | Path, r: int = 1) -> tuple[np.ndarray, float]:
+    """Read an auxiliary grid (roughness, start depth, fine DEM) and refuse one that is not
+    registered to the DEM: it must share the DEM's lower-left corner and have cellsize
+    dx / r, each within a thousandth of its own cell. Returns (data, nodata).
+
+    A same-shape grid clipped from a different origin, or at another resolution, used to
+    load with only its array kept, so Manning values, start depths or sub-grid terrain
+    landed in the wrong cells and nothing downstream could tell (the outputs carry the
+    DEM's georeference).
+    """
+    arr, axll, ayll, adx, nodata = _read_asc(path)
+    want = dx / max(int(r), 1)
+    tol = 1e-3 * want
+    problems = []
+    if abs(adx - want) > tol:
+        problems.append(f"cellsize {adx:g} (the DEM's is {dx:g}"
+                        + (f", so {want:g} at r={r}" if r > 1 else "") + ")")
+    if abs(axll - xll) > tol:
+        problems.append(f"xllcorner {axll:g} (the DEM's is {xll:g})")
+    if abs(ayll - yll) > tol:
+        problems.append(f"yllcorner {ayll:g} (the DEM's is {yll:g})")
+    if problems:
+        raise ValueError(
+            f"{path}: the {what} is not registered to the DEM {dem}: " + "; ".join(problems)
+            + ". Its values would land in the wrong cells; clip or resample it to the DEM's "
+            "grid (same origin" + (f", cellsize {want:g}" if r > 1 else " and cellsize") + ").")
+    return arr, nodata
+
+
 def load_par(par_path: str | Path) -> Deck:
     par_path = Path(par_path)
     wd = par_path.parent
@@ -212,7 +242,7 @@ def load_par(par_path: str | Path) -> Deck:
     nfile = par.get("manningfile") or par.get("nfile")
     if nfile:
         check_dem_units(wd / nfile, heights=False, what="roughness grid")
-        n_arr, *_rest, n_nodata = _read_asc(wd / nfile)
+        n_arr, n_nodata = _read_aux_asc(wd / nfile, "roughness grid", xll, yll, dx, dem)
         good = np.isfinite(n_arr) & ~np.isclose(n_arr, n_nodata, atol=1e-4) & (n_arr > 0)
         n = np.where(good, n_arr, n)
 
@@ -220,7 +250,7 @@ def load_par(par_path: str | Path) -> Deck:
     start = par.get("startfile") or par.get("start")
     if start:
         check_dem_units(wd / start, what="start grid")
-        h_arr, *_rest, h_nodata = _read_asc(wd / start)
+        h_arr, h_nodata = _read_aux_asc(wd / start, "start grid", xll, yll, dx, dem)
         good = np.isfinite(h_arr) & ~np.isclose(h_arr, h_nodata, atol=1e-4)
         h0 = np.where(good, np.maximum(h_arr, 0.0), 0.0)
 
@@ -228,18 +258,10 @@ def load_par(par_path: str | Path) -> Deck:
     free: set[str] = set()
     bci = par.get("bcifile") or par.get("bci")
     if bci:
-        free, pts = _read_bci(wd / bci)
+        free, pts = _read_bci(wd / bci, (xll, yll, xll + nx * dx, yll + ny * dx, dx))
         bdy = par.get("bdyfile") or par.get("bdy")
         series = _read_bdy(wd / bdy) if bdy else {}
-        ytop = yll + ny * dx
-        for x, y, name in pts:
-            i = int(np.floor((x - xll) / dx))
-            j = int(np.floor((ytop - y) / dx))
-            if not (0 <= i < nx and 0 <= j < ny):
-                raise ValueError(f"source {name} outside DEM")
-            if name not in series:
-                raise ValueError(f"no series '{name}' in .bdy")
-            sources.append((j, i, series[name]))
+        sources = _place_sources(pts, series, xll, yll, dx, ny, nx)
 
     sim_time = float(par.get("sim_time", par.get("simtime", 0.0)))
     dirroot = str(par.get("dirroot", "results"))
@@ -254,7 +276,9 @@ def load_par(par_path: str | Path) -> Deck:
         cfl=float(par.get("cfl", 0.5)),
         theta=float(par["theta"]) if "theta" in par else None,
         massint=float(par.get("massint", 0.0)),
-        saveint=float(par.get("saveint", sim_time + 10.0)),
+        # 0 = no depth snapshots. The old default, sim_time + 10, was frozen here before a
+        # CLI --sim-time override, so lengthening a run switched snapshots on (#44).
+        saveint=float(par.get("saveint", 0.0)),
         arr_depth=float(par.get("inittm_depth", 0.0)),
         physicalinflow=parse_flag(par.get("physicalinflow", False), "physicalinflow"),
         fric2d=not parse_flag(par.get("1dfriction", False), "1dfriction"),
@@ -264,42 +288,145 @@ def load_par(par_path: str | Path) -> Deck:
     )
 
 
-def _read_bci(path: Path) -> tuple[set[str], list[tuple[float, float, str]]]:
-    """Return (free_edges, point_sources).
+_EDGES = {"N": "north", "S": "south", "E": "east", "W": "west"}
+_BCI_FORMS = ("'P x y QVAR name', 'P x y QFIX q', 'N|S|E|W x1 x2 FREE' (or 'E FREE'), "
+              "'N|S|E|W x1 x2 CLOSED' and 'x y name'")
 
-    Point-source form, as Absaraka decks write it:
-        P x y QVAR name
-        E x1 x2 FREE
-    A plain `x y name` line is still accepted.
+# A point source is (x, y, src): src is the name of a .bdy series or, for QFIX, a Series.
+Point = tuple[float, float, str | Series]
+
+
+def _read_bci(path: Path, extent: tuple[float, float, float, float, float] | None = None
+              ) -> tuple[set[str], list[Point]]:
+    """Return (free_edges, point_sources) from a .bci boundary file.
+
+    Accepted lines (LISFLOOD-FP forms; keyword case does not matter):
+        P x y QVAR name       point inflow from the .bdy series `name` (m2/s per unit width)
+        P x y QFIX q          point inflow held at q (m2/s per unit width, like a .bdy value)
+        N|S|E|W x1 x2 FREE    free-outflow edge. Segais opens the whole edge, so x1 x2 must
+                              span it (x for N/S, y for E/W, within half a cell); `E FREE`
+                              also works
+        N|S|E|W x1 x2 CLOSED  the default (a wall): accepted, changes nothing
+        x y name              plain point inflow (older decks)
+    Anything else raises. Segais has no edge inflow (N/S/E/W QFIX/QVAR), no stage boundary
+    (HFIX/HVAR) and no FREE slope value, and a deck must not lose a boundary silently (it
+    used to: an unrecognised line was dropped and the run finished dry with no warning).
+    extent = (xll, yll, xmax, ymax, cellsize) of the DEM, used to check FREE spans; None
+    skips that check.
     """
     free: set[str] = set()
-    pts: list[tuple[float, float, str]] = []
+    pts: list[Point] = []
     with open(path) as f:
-        for line in f:
-            line = line.split("#", 1)[0].strip()
+        for lineno, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].strip()
             if not line:
                 continue
             parts = line.split()
             k = parts[0].upper()
-            if k in ("N", "S", "E", "W") and any(p.upper() == "FREE" for p in parts[1:4]):
+
+            def bad(why: str) -> ValueError:
+                return ValueError(f"{path} line {lineno}: {why}: '{line}'. Segais accepts "
+                                  f"{_BCI_FORMS}")
+
+            def num(tok: str, what: str) -> float:
+                try:
+                    v = float(tok)
+                except ValueError:
+                    raise bad(f"{what} '{tok}' is not a number") from None
+                if not np.isfinite(v):
+                    raise bad(f"{what} '{tok}' is not finite")
+                return v
+
+            if k == "P":
+                if len(parts) != 5:
+                    raise bad("a point source needs 'P x y QVAR name' or 'P x y QFIX q'")
+                x, y = num(parts[1], "x"), num(parts[2], "y")
+                kind = parts[3].upper()
+                if kind == "QVAR":
+                    pts.append((x, y, parts[4]))
+                elif kind == "QFIX":
+                    q = num(parts[4], "QFIX flow")
+                    pts.append((x, y, Series(np.array([0.0]), np.array([q]))))
+                else:
+                    raise bad(f"point boundary '{parts[3]}' is not supported (only QVAR and "
+                              "QFIX are)")
+                continue
+            if k in _EDGES:
+                if len(parts) == 2:
+                    kind, span = parts[1].upper(), None
+                elif len(parts) >= 4:
+                    kind = parts[3].upper()
+                    span = (num(parts[1], "x1"), num(parts[2], "x2"))
+                else:
+                    raise bad("an edge line needs 'N|S|E|W x1 x2 FREE' or 'N|S|E|W x1 x2 "
+                              "CLOSED'")
+                if kind not in ("FREE", "CLOSED"):
+                    raise bad(f"edge boundary '{kind}' is not supported (only FREE and CLOSED "
+                              "are: Segais has no edge inflow or stage boundary)")
+                if len(parts) > 4:
+                    raise bad(f"{kind} takes no value in Segais (a FREE slope is not used)")
+                if kind == "CLOSED":
+                    continue
+                if span is not None and extent is not None:
+                    xll, yll, xmax, ymax, dx = extent
+                    along = "x" if k in "NS" else "y"
+                    lo, hi = (xll, xmax) if k in "NS" else (yll, ymax)
+                    a, b = min(span), max(span)
+                    if a > lo + 0.5 * dx or b < hi - 0.5 * dx:
+                        raise bad(f"Segais opens whole edges only: the {_EDGES[k]} edge runs "
+                                  f"{along} {lo:g} to {hi:g} m but this line covers {a:g} to "
+                                  f"{b:g}; write '{k} {lo:g} {hi:g} FREE' (or '{k} FREE')")
                 free.add(k)
                 continue
-            if k == "P" and len(parts) >= 5 and parts[3].upper() == "QVAR":
-                pts.append((float(parts[1]), float(parts[2]), parts[4]))
-                continue
-            if len(parts) >= 3:
+            if len(parts) == 3:
                 try:
                     x, y = float(parts[0]), float(parts[1])
                 except ValueError:
-                    continue
+                    raise bad("unrecognised boundary line") from None
                 pts.append((x, y, parts[2]))
+                continue
+            raise bad("unrecognised boundary line")
     return free, pts
+
+
+def _place_sources(pts: list[Point], series: dict[str, Series], xll: float, yll: float,
+                   dx: float, ny: int, nx: int) -> list[tuple[int, int, Series]]:
+    """Map .bci point sources onto DEM cells and attach their series (a .bdy series by
+    name, or the fixed Series a QFIX line carries)."""
+    sources: list[tuple[int, int, Series]] = []
+    ytop = yll + ny * dx
+    for x, y, src in pts:
+        label = src if isinstance(src, str) else f"QFIX at ({x:g}, {y:g})"
+        i = int(np.floor((x - xll) / dx))
+        j = int(np.floor((ytop - y) / dx))
+        if not (0 <= i < nx and 0 <= j < ny):
+            raise ValueError(f"source {label} outside DEM")
+        if isinstance(src, Series):
+            sources.append((j, i, src))
+            continue
+        if src not in series:
+            raise ValueError(f"no series '{src}' in .bdy")
+        sources.append((j, i, series[src]))
+    return sources
+
+
+# .bdy time units, seconds per unit. LISFLOOD-FP writes seconds / minutes / hours / days;
+# the singular forms and the usual abbreviations are taken too, case does not matter.
+# Anything else raises: a silent default of seconds used to run an `hours` hydrograph
+# written as `hrs` 3600x too fast.
+_BDY_UNITS = {
+    "seconds": 1.0, "second": 1.0, "secs": 1.0, "sec": 1.0, "s": 1.0,
+    "minutes": 60.0, "minute": 60.0, "mins": 60.0, "min": 60.0,
+    "hours": 3600.0, "hour": 3600.0, "hrs": 3600.0, "hr": 3600.0, "h": 3600.0,
+    "days": 86400.0, "day": 86400.0, "d": 86400.0,
+}
 
 
 def _read_bdy(path: Path) -> dict[str, Series]:
     """.bdy time series.
 
-    Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs.
+    Line 0 is a comment. Then name, `<n> <units>`, then `<value> <time>` pairs. The unit
+    word is one of _BDY_UNITS (seconds when absent); an unknown unit raises.
 
     Each series needs at least one pair, exactly the n pairs it declares, finite numbers and
     times that never go backwards. Between its first and last time the flow is interpolated
@@ -328,7 +455,10 @@ def _read_bdy(path: Path) -> dict[str, Series]:
                              "least one")
         n = int(nf)
         unit = p[1].lower() if len(p) > 1 else "seconds"
-        scale = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}.get(unit, 1.0)
+        if unit not in _BDY_UNITS:
+            raise ValueError(f"{path}: series '{name}': unknown time unit '{p[1]}' in "
+                             f"'{lines[i - 1]}' (use seconds, minutes, hours or days)")
+        scale = _BDY_UNITS[unit]
         ts, vs = [], []
         for k in range(n):
             if i >= len(lines):
