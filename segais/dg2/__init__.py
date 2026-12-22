@@ -12,6 +12,8 @@ build on: FV1 is this scheme with the slope modes held at zero.
 """
 from .scheme2d import DG2State, Bed, simulate_dg2, step_dg2
 from .hybrid import simulate_fv1dg2, simulate_accdg2
+from .lts import simulate_dg2_lts, step_dg2_lts
 
 __all__ = ["DG2State", "Bed", "simulate_dg2", "step_dg2",
-           "simulate_fv1dg2", "simulate_accdg2"]
+           "simulate_fv1dg2", "simulate_accdg2",
+           "simulate_dg2_lts", "step_dg2_lts"]

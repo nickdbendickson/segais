@@ -172,15 +172,13 @@ def _wellbalanced_slopes(U):
     return W
 
 
-def operator(U, bed):
-    """Slope-decoupled residuals (dU0/dt, dU1x/dt, dU1y/dt) for all three variables.
-    Returns a DG2State holding the nine mode residuals. Reflective walls."""
-    dx = bed.dx
+def _assemble_faces(U, bed):
+    """The six Riemann face-flux arrays (x: (ny,nx+1); y: (ny+1,nx)) for an already
+    wet/dry-redefined state U, with reflective walls. Factored out of operator() so the
+    local-timestepping coupling can freeze and override individual interface faces. Pure
+    extraction -- byte-identical to the face block operator() used to contain."""
     ny, nx = U.h0.shape
     z0, z1x, z1y = bed.z0, bed.z1x, bed.z1y
-    U = _wellbalanced_slopes(U)         # wet/dry mode re-definition (identity if all wet)
-    L = DG2State((ny, nx))
-
     # ---- x faces: build Riemann fluxes at nx+1 faces (axis 1) --------------------------
     # east limit of each cell (contributes to its east/right face) and west limit
     hE = U.h0 + U.h1x; qxE = U.qx0 + U.qx1x; qyE = U.qy0 + U.qy1x; zEnode = z0 + z1x
@@ -210,6 +208,35 @@ def operator(U, bed):
     hWall_n = np.maximum(hN[0, :], 0.0); hWall_s = np.maximum(hS[-1, :], 0.0)
     Fy_qy[0, :] = 0.5 * G * hWall_n * hWall_n
     Fy_qy[-1, :] = 0.5 * G * hWall_s * hWall_s
+    return Fx_h, Fx_qx, Fx_qy, Fy_h, Fy_qy, Fy_qx
+
+
+def operator(U, bed):
+    """Slope-decoupled residuals (dU0/dt, dU1x/dt, dU1y/dt) for all three variables.
+    Returns a DG2State holding the nine mode residuals. Reflective walls."""
+    return operator_inject(U, bed)
+
+
+def operator_inject(U, bed, Phi=None, ifx=None, ify=None):
+    """operator(), but with the six Riemann face-flux arrays optionally overridden by the
+    frozen values in Phi at the interface faces (ifx on x-faces, ify on y-faces). With
+    Phi=None this is exactly operator() -- same operations in the same order, so the C++
+    kernel's bit-parity with the NumPy build is preserved. The LTS driver injects a frozen
+    interface flux so a coarse cell and its sub-cycling fine neighbour exchange the one
+    identical face value (conservative, and zero at rest so well-balancing is untouched)."""
+    dx = bed.dx
+    ny, nx = U.h0.shape
+    z1x, z1y = bed.z1x, bed.z1y
+    U = _wellbalanced_slopes(U)         # wet/dry mode re-definition (identity if all wet)
+    L = DG2State((ny, nx))
+    Fx_h, Fx_qx, Fx_qy, Fy_h, Fy_qy, Fy_qx = _assemble_faces(U, bed)
+    if Phi is not None:
+        Fx_h = np.where(ifx, Phi["Fx_h"], Fx_h)
+        Fx_qx = np.where(ifx, Phi["Fx_qx"], Fx_qx)
+        Fx_qy = np.where(ifx, Phi["Fx_qy"], Fx_qy)
+        Fy_h = np.where(ify, Phi["Fy_h"], Fy_h)
+        Fy_qy = np.where(ify, Phi["Fy_qy"], Fy_qy)
+        Fy_qx = np.where(ify, Phi["Fy_qx"], Fy_qx)
 
     # ---- centreline Gauss physical fluxes for the slope residuals ----------------------
     def gauss_x(sign):
