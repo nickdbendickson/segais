@@ -360,6 +360,66 @@ def _note(message: str) -> None:
     print(f"note: {message}", file=sys.stderr)
 
 
+def _run_dg2(solver: str, deck, backend: str, out_dir: Path) -> dict:
+    """Full-SWE DG2 solvers on segais.dg2 (slope-decoupled RKDG2, from the papers):
+    dg2 (uniform 2nd order), fv1dg2 (FV1/DG2 order switch), accdg2 (ACC/DG2 Froude
+    switch). Cell-centred modal state, so this is a separate run path from the staggered
+    core solvers. All three have a bit-identical compiled CPU kernel (the hybrids compute
+    their per-cell FV1 mask in NumPy, then run the shared masked step in C++)."""
+    from .dg2 import simulate_dg2, simulate_fv1dg2, simulate_accdg2
+    numpy_fn = {"dg2": simulate_dg2, "fv1dg2": simulate_fv1dg2, "accdg2": simulate_accdg2}[solver]
+    z = np.asarray(deck.z, dtype=np.float64)
+    h0 = np.asarray(deck.h0, dtype=np.float64)
+    dx = float(deck.dx)
+    sim_time = float(deck.sim_time)
+    dt_max = float(deck.initial_tstep) if deck.initial_tstep > 0 else 5.0
+    which = "numpy"
+    t0 = time.perf_counter()
+    # All three have a bit-identical compiled kernel. --backend cpu requires it (raises if
+    # no compiler); auto uses it when it builds and falls back to NumPy otherwise.
+    if backend in ("cpu", "auto"):
+        try:
+            from .dg2 import cpu as _cpu
+            cpu_fn = {"dg2": _cpu.simulate_dg2_cpu, "fv1dg2": _cpu.simulate_fv1dg2_cpu,
+                      "accdg2": _cpu.simulate_accdg2_cpu}[solver]
+            U, bed, st = cpu_fn(z, h0, dx, sim_time, dt_max=dt_max)
+            which = "cpu"
+        except Exception:
+            if backend == "cpu":
+                raise
+            U, bed, st = numpy_fn(z, h0, dx, sim_time, dt_max=dt_max)
+    else:
+        U, bed, st = numpy_fn(z, h0, dx, sim_time, dt_max=dt_max)
+    wall = time.perf_counter() - t0
+    valid = deck.valid
+    from .dg2.scheme2d import _vel
+    u = _vel(U.h0, U.qx0); v = _vel(U.h0, U.qy0)
+    speed = np.sqrt(u * u + v * v)
+    stats = {
+        "solver": solver,
+        "backend": which,
+        "steps": st["steps"],
+        "sim_time_s": st["t_end"],
+        "wall_s": wall,
+        "initial_volume_m3": st["vol0"],
+        "final_volume_m3": st["vol1"],
+        "mass_error_m3": st["mass_err"],
+        "max_depth_m": st["max_depth"],
+        "max_speed_m_s": float(np.max(speed)),
+        "z_units": deck.z_units,
+        "xy_units": deck.xy_units,
+    }
+    if "mean_active_frac" in st:
+        stats["mean_dg2_active_frac"] = st["mean_active_frac"]
+    if out_dir is not None:
+        from .asc import write_asc as _write_asc, NODATA
+        out_dir.mkdir(parents=True, exist_ok=True)
+        root = str(out_dir / deck.resroot)
+        _write_asc(root + ".max", np.where(valid, U.h0, NODATA), deck.xll, deck.yll, dx)
+        _write_asc(root + ".maxVc", np.where(valid, speed, NODATA), deck.xll, deck.yll, dx)
+    return stats
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="segais", description="Segais flood solvers")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -367,10 +427,14 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run a deck")
     run.add_argument("deck", help=".par or .toml file")
     run.add_argument("--solver", default="acc",
-                     choices=["acc", "nit", "coc", "coa", "coh"],
+                     choices=["acc", "nit", "coc", "coa", "coh", "hyb",
+                              "dg2", "fv1dg2", "accdg2"],
                      help="acc (default, local inertial), nit (subgrid), coc (with a "
                           "depth-damped convective term; for dam breaks on a flat wet bed), "
-                          "coa and coh (adaptive theta; experimental)")
+                          "coa and coh (adaptive theta; experimental), hyb (Froude-switched "
+                          "convection; experimental), dg2 (full-SWE 2nd-order RKDG2), fv1dg2 "
+                          "(FV1/DG2 order switch), accdg2 (ACC/DG2 Froude switch; all three "
+                          "experimental, NumPy only)")
     run.add_argument("--path", action="store_true",
                      help="NIT only: 4-connected flood-fill face depths on NumPy (a slow "
                           "cross-check; same result as the default face rule)")
@@ -484,6 +548,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             stats.setdefault("z_units", deck.z_units)
             stats.setdefault("xy_units", deck.xy_units)
+            _write_stats(out_dir, deck.resroot, stats)
+        elif args.solver in ("dg2", "fv1dg2", "accdg2"):
+            stats = _run_dg2(args.solver, deck, args.backend, out_dir)
             _write_stats(out_dir, deck.resroot, stats)
         else:
             stats = _run_core(args.solver, deck, args.backend, out_dir, log=_note)

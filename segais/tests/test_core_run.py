@@ -25,7 +25,7 @@ def _read_asc(path):
 
 
 def test_solver_table():
-    assert sorted(SOLVERS) == ["acc", "coa", "coc", "coh"]
+    assert sorted(SOLVERS) == ["acc", "coa", "coc", "coh", "hyb"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -71,9 +71,9 @@ def test_run_deck_rejects_unknown_solver(tmp_path):
         run_deck(d, "nope", backend="numpy", out_dir=tmp_path)
 
 
-def test_hyb_removed_and_adaptive_theta_flagged():
+def test_experimental_flags():
     from segais.core.params import get_solver
-    with pytest.raises(ValueError):
-        get_solver("hyb")
+    # HYB is back as an experimental Froude-switched solver (hybrid-solvers branch)
+    assert get_solver("hyb").experimental
     assert get_solver("coa").experimental and get_solver("coh").experimental
     assert not get_solver("acc").experimental and not get_solver("coc").experimental

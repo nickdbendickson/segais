@@ -15,8 +15,8 @@ The y faces call the same routines with transposed views.
 """
 import numpy as np
 
-from .params import (DROP_RATIO, H_CHECK, CBRT_ITERS, CONV_CAP, G, H_DRY, H_MAX, H_RAMP, H_VEL,
-                     RAMP_DEPTH, RAMP_NONE, THETA_ADAPTIVE)
+from .params import (DROP_RATIO, H_CHECK, CBRT_ITERS, CONV_CAP, FR_HIGH, FR_LOW, G, H_DRY, H_MAX,
+                     H_RAMP, H_VEL, RAMP_DEPTH, RAMP_FROUDE, RAMP_NONE, THETA_ADAPTIVE)
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -81,9 +81,13 @@ def convective(q, hf, wet, r, k, dx, ramp):
     Fw = np.where((kw >= 0) & wet[r, kw], Fall[r, kw], F)
     Fe = np.where((k + 1 <= nf - 1) & wet[r, ke], Fall[r, ke], F)
     C = np.where(q > 0, (F - Fw) / dx, np.where(q < 0, (Fe - F) / dx, 0.0))
-    if ramp != RAMP_DEPTH:
+    if ramp == RAMP_DEPTH:
+        rr = vmin(hf / H_RAMP, 1.0)                 # COC/COH: ramp by depth
+    elif ramp == RAMP_FROUDE:
+        fr = np.abs(u) / np.sqrt(G * hf)            # HYB: ramp by face Froude number
+        rr = clamp((fr - FR_LOW) / (FR_HIGH - FR_LOW), 0.0, 1.0)
+    else:
         raise ValueError(ramp)
-    rr = vmin(hf / H_RAMP, 1.0)
     return rr * C
 
 
